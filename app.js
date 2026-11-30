@@ -156,15 +156,23 @@ function selectedClip(){
   }
   return null;
 }
-function snapshotForHistory(){
-  return deepClone({project:state.project,selectedClipId:state.selectedClipId,currentTime:state.currentTime});
+function snapshotForHistory(mediaId){
+  const snap=deepClone({project:state.project,selectedClipId:state.selectedClipId,currentTime:state.currentTime});
+  if(mediaId){const index=state.media.findIndex(m=>m.id===mediaId);snap.mediaChange={id:mediaId,index,media:index>=0?{...state.media[index]}:null};}
+  return snap;
 }
-function commitHistory(){
-  state.history.push(snapshotForHistory());
+function commitHistory(mediaId){
+  state.history.push(snapshotForHistory(mediaId));
   if(state.history.length>50) state.history.shift();
   state.future.length=0;
 }
 function restoreHistory(s){
+  if(state.isPlaying) pause();
+  if(s.mediaChange){
+    const {id,index,media}=s.mediaChange;
+    releaseMediaFromProject(id);
+    if(media){const restored={...media};if(restored.blob)restored.url=URL.createObjectURL(restored.blob);state.media.splice(Math.max(0,index),0,restored);}
+  }
   state.project=s.project;
   state.selectedClipId=s.selectedClipId;
   state.currentTime=s.currentTime;
@@ -172,14 +180,16 @@ function restoreHistory(s){
   renderAll();
 }
 function undo(){
-  if(!state.history.length) return;
-  state.future.push(snapshotForHistory());
-  restoreHistory(state.history.pop());
+  if(!state.history.length||state.isExporting) return;
+  const previous=state.history.pop();
+  state.future.push(snapshotForHistory(previous.mediaChange?.id));
+  restoreHistory(previous);
 }
 function redo(){
-  if(!state.future.length) return;
-  state.history.push(snapshotForHistory());
-  restoreHistory(state.future.pop());
+  if(!state.future.length||state.isExporting) return;
+  const next=state.future.pop();
+  state.history.push(snapshotForHistory(next.mediaChange?.id));
+  restoreHistory(next);
 }
 
 function baseProjectData(){
@@ -647,6 +657,34 @@ function renderPreview(){
   els.emptyPreview.style.display = drawn || subs.length || textItems.length ? "none" : "flex";
 }
 
+// Removing media affects this project only; retained backups still reference the stored original.
+function releaseMediaFromProject(id){
+  const media=mediaById(id);
+  if(!media)return;
+  for(const t of state.project.tracks)for(const c of t.clips)if(c.mediaId===id){
+    const r=state.clipRuntime.get(c.id);
+    if(r){try{r.el.pause();r.audioFx?.dispose();r.audioSource?.disconnect();r.el.removeAttribute('src');r.el.load();}catch{}state.clipRuntime.delete(c.id);}
+  }
+  const runtime=state.mediaRuntime.get(id);
+  if(runtime){try{runtime.el?.pause?.();runtime.el?.removeAttribute('src');if(runtime.el?.load)runtime.el.load();}catch{}state.mediaRuntime.delete(id);}
+  if(media.blob&&media.url?.startsWith('blob:'))URL.revokeObjectURL(media.url);
+  state.media=state.media.filter(m=>m.id!==id);
+}
+function removeMedia(id){
+  if(state.isExporting)return;
+  const m=mediaById(id);if(!m)return;
+  const used=state.project.tracks.flatMap(t=>t.clips.filter(c=>c.mediaId===id));
+  if(state.project.tracks.some(t=>t.locked&&t.clips.some(c=>c.mediaId===id))){alert('Unlock the tracks using this media before removing it.');return;}
+  const message=used.length?`Remove ${m.name} and its ${used.length} timeline clip(s)? This includes detached audio. Undo can restore them.`:`Remove ${m.name} from this project? Undo can restore it.`;
+  if(!confirm(message))return;
+  if(state.isPlaying)pause();
+  commitHistory(id);
+  releaseMediaFromProject(id);
+  for(const t of state.project.tracks)t.clips=t.clips.filter(c=>c.mediaId!==id);
+  if(!selectedClip())state.selectedClipId=null;
+  state.currentTime=clamp(state.currentTime,0,projectDuration());
+  renderAll();
+}
 function renderMediaBin(){
   els.mediaBin.innerHTML="";
   if(!state.media.length){
@@ -683,7 +721,8 @@ function renderMediaBin(){
     for(const t of state.project.tracks.filter(t=>trackAcceptsMedia(t,m))){const o=document.createElement("option");o.value=t.id;o.textContent=t.name;target.append(o);}
     const selected=selectedClip();if(selected&&trackAcceptsMedia(selected.track,m))target.value=selected.track.id;
     add.onclick=()=>{const t=state.project.tracks.find(t=>t.id===target.value);if(t&&trackAcceptsMedia(t,m))addMediaToTrack(m.id,t,state.currentTime);else addMediaToTimeline(m.id);};
-    card.append(thumb,name,meta,target,add);
+    const remove=document.createElement('button');remove.type='button';remove.textContent='Remove media';remove.title='Remove from this project (undoable)';remove.setAttribute('aria-label','Remove '+m.name);remove.style.color='#f0a3a3';remove.onclick=()=>removeMedia(m.id);
+    card.append(thumb,name,meta,target,add,remove);
     els.mediaBin.appendChild(card);
   }
 }
@@ -1090,6 +1129,9 @@ function detachAudio(){
     id:uid(),type:"audio",mediaId:c.mediaId,start:c.start,duration:c.duration,trimIn:c.trimIn||0,
     fadeIn:c.fadeIn||0,fadeOut:c.fadeOut||0,volume:1,speed:clipSpeed(c),reverse:!!c.reverse,detachedFrom:c.id
   });
+  const detached=audioTrack.clips[audioTrack.clips.length-1];
+  for(const key of ['voiceEffect','voiceStrength','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime','muted'])if(c[key]!==undefined)detached[key]=c[key];
+  detached.volume=c.volume??1;
   c.volume=0;
   renderAll();
 }
@@ -1740,6 +1782,7 @@ function installTextOverlayControls(){
 }
 
 const TRANSITIONS={none:'None',fade:'Dissolve / fade',left:'Slide left',right:'Slide right',up:'Slide up',down:'Slide down',wipeL:'Wipe left',wipeR:'Wipe right',wipeU:'Wipe up',wipeD:'Wipe down',iris:'Circle reveal',zoom:'Zoom',spin:'Spin',blur:'Blur dissolve',pixel:'Pixelate',white:'White flash'};
+const VOICE_EFFECTS={none:'Original / off',robot:'Robot',squeaky:'Squeaky / chipmunk',deep:'Deep voice',radio:'Vintage radio',telephone:'Telephone',alien:'Alien',cave:'Cave / reverb',underwater:'Underwater'};
 const FILTERS={none:'Original',mono:'Black & white',sepia:'Sepia',warm:'Warm',cool:'Cool',vivid:'Vivid',muted:'Muted',noir:'Noir',vintage:'Vintage',invert:'Negative'};
 const FILTER_CSS={none:'',mono:'grayscale(1)',sepia:'sepia(.9)',warm:'sepia(.25) saturate(1.25)',cool:'hue-rotate(15deg) saturate(.85)',vivid:'saturate(1.65) contrast(1.15)',muted:'saturate(.55) contrast(.9)',noir:'grayscale(1) contrast(1.45)',vintage:'sepia(.45) contrast(.85) saturate(.8)',invert:'invert(1)'};
 const BLENDS={ 'source-over':'Normal',multiply:'Multiply',screen:'Screen',overlay:'Overlay',darken:'Darken',lighten:'Lighten',difference:'Difference','hard-light':'Hard light','soft-light':'Soft light','color-dodge':'Color dodge','color-burn':'Color burn'};
@@ -1758,8 +1801,8 @@ function renderEffectInspector(c,track){
  group('Green screen / chroma key',[C('Enable colour removal','chroma'),color('Key colour','keyColor','#00ff00'),N('Tolerance %','keyTolerance',28,0,100,1),N('Edge softness %','keySoftness',15,0,100,1),N('Spill suppression %','keySpill',65,0,100,1)]);
  group('Layers, crop & transform',[S('Blend mode','blend','source-over',BLENDS),S('Fit','fit','contain',{contain:'Fit',cover:'Fill',stretch:'Stretch'}),C('Flip horizontal','flipX'),C('Flip vertical','flipY'),N('Crop left %','cropL',0,0,90,1),N('Crop right %','cropR',0,0,90,1),N('Crop top %','cropT',0,0,90,1),N('Crop bottom %','cropB',0,0,90,1),N('Corner radius %','rounding',0,0,50,1)]);
  }
- if(c.type==='audio'||c.type==='video')group('Audio effects',[C('Mute clip','muted'),N('Pitch shift (semitones, approximate)','pitch',0,-12,12,1),N('Stereo pan','pan',0,-1,1,.05),N('Bass gain (dB)','bass',0,-18,18,1),N('Mid gain (dB)','mid',0,-18,18,1),N('Treble gain (dB)','treble',0,-18,18,1),N('High-pass (Hz; 0=off)','highpass',0,0,2000,10),N('Low-pass (Hz)','lowpass',20000,200,20000,100),C('Compressor','compress'),N('Threshold (dB)','threshold',-24,-60,0,1),N('Echo mix %','echo',0,0,80,1),N('Echo delay (s)','echoTime',.25,.04,1,.01)]);
- const tools=document.createElement('div');tools.className='pc-field-grid';const l=document.createElement('label');l.textContent='Move to track';const select=document.createElement('select');for(const t of state.project.tracks.filter(t=>!t.locked&&(c.type==='text'?t.type==='text':c.type==='subtitle'?t.type==='subtitle':c.type==='audio'?t.type==='audio':['video','overlay'].includes(t.type)))){const o=document.createElement('option');o.value=t.id;o.textContent=t.name;select.append(o);}select.value=track.id;select.onchange=()=>{const t=state.project.tracks.find(t=>t.id===select.value);if(!t||t===track)return;commitHistory();track.clips=track.clips.filter(x=>x.id!==c.id);t.clips.push(c);renderAll();};l.append(select);tools.append(l);const b=document.createElement('button');b.textContent='Reset effects';b.onclick=()=>{commitHistory();for(const key of ['transitionIn','transitionOut','transitionInTime','transitionOutTime','filterPreset','brightness','contrast','saturation','hue','gray','sepia','vignette','blur','pixelate','shadowBlur','shadowColor','shadowX','shadowY','chroma','keyColor','keyTolerance','keySoftness','keySpill','blend','fit','flipX','flipY','cropL','cropR','cropT','cropB','rounding','muted','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime'])delete c[key];renderAll();};tools.append(b);els.inspector.append(makeSection('Layer assignment & reset',tools));
+ if(c.type==='audio'||c.type==='video')group('Audio effects',[S('Voice effect','voiceEffect','none',VOICE_EFFECTS),N('Voice effect strength %','voiceStrength',100,0,100,1),C('Mute clip','muted'),N('Pitch shift (semitones, approximate)','pitch',0,-12,12,1),N('Stereo pan','pan',0,-1,1,.05),N('Bass gain (dB)','bass',0,-18,18,1),N('Mid gain (dB)','mid',0,-18,18,1),N('Treble gain (dB)','treble',0,-18,18,1),N('High-pass (Hz; 0=off)','highpass',0,0,2000,10),N('Low-pass (Hz)','lowpass',20000,200,20000,100),C('Compressor','compress'),N('Threshold (dB)','threshold',-24,-60,0,1),N('Echo mix %','echo',0,0,80,1),N('Echo delay (s)','echoTime',.25,.04,1,.01)]);
+ const tools=document.createElement('div');tools.className='pc-field-grid';const l=document.createElement('label');l.textContent='Move to track';const select=document.createElement('select');for(const t of state.project.tracks.filter(t=>!t.locked&&(c.type==='text'?t.type==='text':c.type==='subtitle'?t.type==='subtitle':c.type==='audio'?t.type==='audio':['video','overlay'].includes(t.type)))){const o=document.createElement('option');o.value=t.id;o.textContent=t.name;select.append(o);}select.value=track.id;select.onchange=()=>{const t=state.project.tracks.find(t=>t.id===select.value);if(!t||t===track)return;commitHistory();track.clips=track.clips.filter(x=>x.id!==c.id);t.clips.push(c);renderAll();};l.append(select);tools.append(l);const b=document.createElement('button');b.textContent='Reset effects';b.onclick=()=>{commitHistory();for(const key of ['transitionIn','transitionOut','transitionInTime','transitionOutTime','filterPreset','brightness','contrast','saturation','hue','gray','sepia','vignette','blur','pixelate','shadowBlur','shadowColor','shadowX','shadowY','chroma','keyColor','keyTolerance','keySoftness','keySpill','blend','fit','flipX','flipY','cropL','cropR','cropT','cropB','rounding','muted','voiceEffect','voiceStrength','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime'])delete c[key];renderAll();};tools.append(b);els.inspector.append(makeSection('Layer assignment & reset',tools));
 }
 function snapTime(time,exclude,duration=0,bypass=false){time=Math.max(0,time);if(state.snap===false||bypass)return time;const tolerance=9/state.pixelsPerSecond;let best=time,dist=tolerance;const targets=[0,state.currentTime,...(state.project.markers||[])];for(const t of state.project.tracks)for(const c of t.clips)if(c.id!==exclude)targets.push(c.start,c.start+c.duration);for(const target of targets)for(const offset of [0,duration]){const v=target-offset,d=Math.abs(v-time);if(v>=0&&d<dist){best=v;dist=d;}}return dist<tolerance?best:Math.round(time*30)/30;}
 function renderMarkers(){els.tracks.querySelectorAll('.pc-marker').forEach(x=>x.remove());for(const t of state.project.markers||[]){const e=document.createElement('div');e.className='pc-marker';e.style.left=t*state.pixelsPerSecond+'px';e.title='Marker '+fmt(t);els.tracks.append(e);}}
@@ -1797,8 +1840,46 @@ function drawFit(el,c,canvas,ctx){
  ctx.filter='none';ctx.shadowBlur=0;ctx.shadowColor='transparent';if(nval(c,'vignette',0)>0){const r=Math.hypot(w,h)/2,g=ctx.createRadialGradient(0,0,Math.min(w,h)*.15,0,0,r);g.addColorStop(0,'transparent');g.addColorStop(1,`rgba(0,0,0,${nval(c,'vignette',0)/100})`);ctx.fillStyle=g;ctx.fillRect(-w/2,-h/2,w,h);}if(flash){ctx.fillStyle=`rgba(255,255,255,${flash})`;ctx.fillRect(-w/2,-h/2,w,h);}ctx.restore();
 }
 // Audio effect chain. Pitch is a two-grain modulated delay, preserving clip duration (approximate, not studio grade).
-function makeAudioEffects(ac,input,c){const nodes=[],mods=[];let last=input;const link=node=>{last.connect(node);nodes.push(node);last=node;};
- const pitch=nval(c,'pitch',0);if(pitch){const ratio=2**(pitch/12),period=.085,depth=Math.abs(ratio-1)*period,merge=ac.createGain();nodes.push(merge);for(let j=0;j<2;j++){const delay=ac.createDelay(.3),gain=ac.createGain(),len=Math.round(ac.sampleRate*period),db=ac.createBuffer(1,len,ac.sampleRate),gb=ac.createBuffer(1,len,ac.sampleRate),dd=db.getChannelData(0),gg=gb.getChannelData(0);for(let i=0;i<len;i++){const f=(i/len+j*.5)%1;dd[i]=.005+depth*(ratio>1?1-f:f);gg[i]=Math.sin(Math.PI*f)**2;}const ds=ac.createBufferSource(),gs=ac.createBufferSource();ds.buffer=db;gs.buffer=gb;ds.loop=gs.loop=true;delay.delayTime.value=0;gain.gain.value=0;ds.connect(delay.delayTime);gs.connect(gain.gain);last.connect(delay).connect(gain).connect(merge);ds.start();gs.start();nodes.push(delay,gain);mods.push(ds,gs);}last=merge;}
+function makeAudioEffects(ac,input,c){
+ const nodes=[],mods=[];let last=input;
+ const own=node=>{nodes.push(node);return node;};
+ const gain=v=>{const n=own(ac.createGain());n.gain.value=v;return n;};
+ const filter=(type,hz,q=.707)=>{const n=own(ac.createBiquadFilter());n.type=type;n.frequency.value=hz;n.Q.value=q;return n;};
+ const link=node=>{last.connect(node);if(!nodes.includes(node))nodes.push(node);last=node;};
+ const osc=(hz,amp,param,type='sine')=>{const o=ac.createOscillator(),g=gain(amp);o.type=type;o.frequency.value=hz;o.connect(g).connect(param);o.start();mods.push(o);};
+ const shift=(source,pitch)=>{
+   if(!pitch)return source;
+   const ratio=2**(pitch/12),period=.085,depth=Math.abs(ratio-1)*period,merge=gain(1);
+   for(let j=0;j<2;j++){
+     const delay=own(ac.createDelay(.3)),g=gain(0),len=Math.round(ac.sampleRate*period),db=ac.createBuffer(1,len,ac.sampleRate),gb=ac.createBuffer(1,len,ac.sampleRate),dd=db.getChannelData(0),gg=gb.getChannelData(0);
+     for(let i=0;i<len;i++){const f=(i/len+j*.5)%1;dd[i]=.005+depth*(ratio>1?1-f:f);gg[i]=Math.sin(Math.PI*f)**2;}
+     const ds=ac.createBufferSource(),gs=ac.createBufferSource();ds.buffer=db;gs.buffer=gb;ds.loop=gs.loop=true;delay.delayTime.value=0;ds.connect(delay.delayTime);gs.connect(g.gain);source.connect(delay).connect(g).connect(merge);ds.start();gs.start();mods.push(ds,gs);
+   }return merge;
+ };
+ const band=(source,lo,hi)=>{const hp=filter('highpass',lo),lp=filter('lowpass',hi);source.connect(hp).connect(lp);return lp;};
+ const modulation=(source,hz,base,amount)=>{const g=gain(base);source.connect(g);osc(hz,amount,g.gain);return g;};
+ const preset=c.voiceEffect||'none',mix=clamp(nval(c,'voiceStrength',100)/100,0,1);
+ if(preset!=='none'&&mix>0&&Object.hasOwn(VOICE_EFFECTS,preset)){
+   let wet=input;
+   switch(preset){
+     case 'robot':wet=modulation(band(input,120,4200),42,.15,.85);break;
+     case 'squeaky':wet=shift(input,10);break;
+     case 'deep':wet=shift(input,-7);break;
+     case 'telephone':wet=band(input,350,3000);break;
+     case 'radio':{
+       const sh=own(ac.createWaveShaper()),curve=new Float32Array(2048);for(let i=0;i<curve.length;i++){const x=i/(curve.length-1)*2-1;curve[i]=Math.tanh(3*x)/Math.tanh(3);}
+       sh.curve=curve;sh.oversample='2x';band(input,250,3800).connect(sh);wet=band(sh,300,3300);const level=gain(.65);wet.connect(level);wet=level;break;
+     }
+     case 'alien':wet=modulation(shift(input,4),13,.55,.45);break;
+     case 'cave':{
+       const sum=gain(1),direct=gain(.65);input.connect(direct).connect(sum);
+       for(const [seconds,level] of [[.09,.20],[.17,.16],[.27,.12],[.41,.08],[.57,.05]]){const delay=own(ac.createDelay(1));delay.delayTime.value=seconds;input.connect(delay).connect(filter('lowpass',2800)).connect(gain(level)).connect(sum);}wet=sum;break;
+     }
+     case 'underwater':{const lp=filter('lowpass',550,1.3);input.connect(lp);wet=modulation(lp,2.1,.76,.20);break;}
+   }
+   const sum=gain(1),dryGain=gain(1-mix),wetGain=gain(mix);input.connect(dryGain).connect(sum);wet.connect(wetGain).connect(sum);last=sum;
+ }
+ last=shift(last,clamp(nval(c,'pitch',0),-12,12));
  for(const [type,freq,key] of [['lowshelf',180,'bass'],['peaking',1200,'mid'],['highshelf',5000,'treble']]){const db=nval(c,key,0);if(db){const n=ac.createBiquadFilter();n.type=type;n.frequency.value=freq;n.gain.value=db;link(n);}}
  for(const [type,key,def] of [['highpass','highpass',0],['lowpass','lowpass',20000]]){const hz=nval(c,key,def);if(hz!==def){const n=ac.createBiquadFilter();n.type=type;n.frequency.value=hz;link(n);}}
  if(c.compress){const n=ac.createDynamicsCompressor();n.threshold.value=nval(c,'threshold',-24);n.ratio.value=4;link(n);}
@@ -1807,7 +1888,7 @@ function makeAudioEffects(ac,input,c){const nodes=[],mods=[];let last=input;cons
  const out=ac.createGain();link(out);return {output:out,dispose:()=>{try{input.disconnect();}catch{}for(const m of mods){try{m.stop();m.disconnect();}catch{}}for(const n of nodes){try{n.disconnect();}catch{}}}};
 }
 function ensurePreviewAudio(){try{const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;state.previewAudio??=new AC();state.previewAudio.resume().catch(()=>{});}catch{}}
-function updatePreviewAudio(r,c,t,gain){const ac=state.previewAudio;try{r.audioSource??=ac.createMediaElementSource(r.el);const signature=JSON.stringify(['pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime'].map(k=>c[k]));if(r.audioSignature!==signature){r.audioFx?.dispose();r.audioFx=makeAudioEffects(ac,r.audioSource,c);r.audioFx.output.connect(ac.destination);r.audioSignature=signature;}r.el.volume=1;r.el.muted=false;r.audioFx.output.gain.value=t.muted||c.muted||c.reverse?0:gain;}catch{r.el.volume=t.muted||c.muted?0:Math.min(1,gain);r.el.muted=!!c.reverse;}}
+function updatePreviewAudio(r,c,t,gain){const ac=state.previewAudio;try{r.audioSource??=ac.createMediaElementSource(r.el);const signature=JSON.stringify(['voiceEffect','voiceStrength','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime'].map(k=>c[k]));if(r.audioSignature!==signature){r.audioFx?.dispose();r.audioFx=makeAudioEffects(ac,r.audioSource,c);r.audioFx.output.connect(ac.destination);r.audioSignature=signature;}r.el.volume=1;r.el.muted=false;r.audioFx.output.gain.value=t.muted||c.muted||c.reverse?0:gain;}catch{r.el.volume=t.muted||c.muted?0:Math.min(1,gain);r.el.muted=!!c.reverse;}}
 async function exportWebM(){
  if(state.isExporting)return;const status=$('#exportStatus'),duration=projectDuration();if(!duration){status.textContent='Nothing to export.';return;}if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){status.textContent='WebM recording is unavailable in this browser.';return;}
  const oldTime=state.currentTime,oldPlaying=state.isPlaying,oldSide=state.exportRenderLongSide;pause();state.isExporting=true;state.cancelExport=false;$('#startExportBtn').disabled=true;$('#cancelExportBtn').disabled=false;let ac,source,stream,rec;const chunks=[];
