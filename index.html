@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#111318" />
   <title>PocketCut — Browser Video Editor</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=9" />
 </head>
 <body>
   <div class="app-shell">
@@ -36,13 +36,13 @@
         </div>
 
         <div class="transport">
-          <button id="rewindBtn" title="Back 5 seconds">−5s</button>
+          <button id="prevFrameBtn" title="Previous frame">−1f</button><button id="nextFrameBtn" title="Next frame">+1f</button><button id="rewindBtn" title="Back 5 seconds">−5s</button>
           <button id="playBtn" class="play" type="button">▶ Play</button>
           <button id="forwardBtn" title="Forward 5 seconds">+5s</button>
           <span id="timeLabel" class="time-label">00:00.0 / 00:00.0</span>
           <button id="fullscreenBtn" class="fullscreen-btn" type="button" title="Fullscreen preview">⛶ Fullscreen</button>
-          <label class="zoom-control">Timeline zoom
-            <input id="zoomRange" type="range" min="0.25" max="320" step="0.25" value="90" />
+          <label class="zoom-control">Zoom
+            <input id="zoomRange" type="range" min="40" max="180" value="90" />
           </label>
         </div>
       </section>
@@ -67,21 +67,14 @@
           <button id="splitBtn">Split</button>
           <button id="duplicateBtn">Duplicate</button>
           <button id="deleteBtn">Delete</button>
-          <button id="closeGapBtn" title="Close the selected video/audio gap">Close gap</button>
           <button id="detachAudioBtn">Detach audio</button>
           <button id="reverseBtn">Reverse</button>
           <button id="addSubtitleBtn">Subtitle</button>
           <button id="addTextBtn" type="button">Text</button>
           <button id="addVideoTrackBtn">+ Video track</button>
           <button id="addAudioTrackBtn">+ Audio track</button>
-          <button id="undoBtn">Undo</button>
+          <button id="snapBtn" aria-pressed="true" title="Snap clip edges to playhead, markers and other clips">Snap</button><button id="markerBtn" title="Toggle marker at playhead">Marker</button><button id="fitTimelineBtn">Fit timeline</button><button id="undoBtn">Undo</button>
           <button id="redoBtn">Redo</button>
-          <span class="timeline-zoom-tools" aria-label="Timeline zoom controls">
-            <button id="timelineZoomOutBtn" type="button" title="Zoom timeline out">−</button>
-            <button id="timelineZoomInBtn" type="button" title="Zoom timeline in">+</button>
-            <button id="timelineFitBtn" type="button" title="Fit all timeline media">Fit</button>
-            <span id="timelineZoomLabel" class="timeline-zoom-label">90 px/s</span>
-          </span>
         </div>
 
         <div class="timeline-shell">
@@ -207,13 +200,13 @@
           <option value="480">480p</option>
         </select>
       </label>
-      <div id="exportStatus" class="export-status"></div>
+      <label>Frame rate (target)<select id="exportFps"><option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></label><div id="exportStatus" class="export-status"></div>
       <div class="dialog-actions">
-        <button id="startExportBtn" class="primary">Start export</button>
+        <button id="cancelExportBtn" disabled>Cancel export</button><button id="startExportBtn" class="primary">Start export</button>
       </div>
     </div>
   </dialog>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>
