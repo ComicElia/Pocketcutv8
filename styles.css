@@ -356,3 +356,12 @@ body.preview-fallback-fullscreen{overflow:hidden}
 @media(max-width:700px){.timeline-shell{grid-template-columns:124px minmax(0,1fr)}.pc-track-controls{gap:2px}.pc-track-controls button{min-width:20px;padding:2px 3px}.pc-field-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.transport{flex-wrap:wrap}.inspector-body input,.inspector-body select{font-size:16px}.timeline-toolbar button{min-height:36px}}
 @media(min-width:1150px){.preview-panel:not(:fullscreen):not(.fallback-fullscreen) .preview-stage-wrap{height:clamp(270px,44vh,540px)}.inspector{max-height:calc(44vh + 100px)}.media-panel{max-height:calc(44vh + 100px);overflow:auto}.media-bin{max-height:none}.inspector>.panel-heading{position:sticky;top:0;background:var(--panel);z-index:10}}
 .pc-media-target{width:100%;margin-top:7px;padding:7px;background:#0e1117;color:var(--text);border:1px solid var(--line);border-radius:8px;font-size:12px}
+
+/*New logo yay*/
+.brand-logo{
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 14px;
+  display: block;
+}
