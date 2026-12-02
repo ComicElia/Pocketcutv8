@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111318" />
   <title>PocketCut — Browser Video Editor</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg">
-  <link rel="stylesheet" href="styles.css?v=9" />
+  <link rel="stylesheet" href="styles.css?v=10" />
 </head>
 <body>
   <div class="app-shell">
@@ -21,14 +21,14 @@
       <div class="top-actions">
         <button id="backupBtn" class="ghost">Backups</button>
         <button id="settingsBtn" class="ghost">Settings</button>
-        <button id="exportBtn" class="primary">Export WebM</button>
+        <button id="themeBtn" class="ghost">Light mode</button><button id="exportBtn" class="primary">Export</button>
       </div>
     </header>
 
     <main class="workspace">
       <section id="previewPanel" class="preview-panel panel">
         <div id="previewStage" class="preview-stage-wrap">
-          <canvas id="previewCanvas" width="1280" height="720"></canvas>
+          <canvas id="previewCanvas" width="1280" height="720"></canvas><div id="maskGuide" hidden aria-hidden="true"></div><div id="safeGuide" aria-hidden="true"></div>
           <button id="previewPlayBtn" class="preview-play" type="button" aria-label="Play video"><span class="preview-play-icon">▶</span><span class="preview-play-label">Play</span></button>
           <div id="emptyPreview" class="empty-preview">
             <strong>Add media to start editing</strong>
@@ -42,7 +42,7 @@
           <button id="forwardBtn" title="Forward 5 seconds">+5s</button>
           <span id="timeLabel" class="time-label">00:00.0 / 00:00.0</span>
           <button id="fullscreenBtn" class="fullscreen-btn" type="button" title="Fullscreen preview">⛶ Fullscreen</button>
-          <label class="zoom-control">Zoom
+          <button id="guideBtn" aria-pressed="false" title="Show title-safe guides">Guides</button><button id="snapshotBtn" title="Save frame as PNG">PNG</button><label class="zoom-control">Zoom
             <input id="zoomRange" type="range" min="40" max="180" value="90" />
           </label>
         </div>
@@ -73,7 +73,7 @@
           <button id="addSubtitleBtn">Subtitle</button>
           <button id="addTextBtn" type="button">Text</button>
           <button id="addVideoTrackBtn">+ Video track</button>
-          <button id="addAudioTrackBtn">+ Audio track</button>
+          <button id="addAudioTrackBtn">+ Audio track</button><button id="addImageTrackBtn">+ Image track</button><button id="addMaskTrackBtn">+ Masks track</button>
           <button id="snapBtn" aria-pressed="true" title="Snap clip edges to playhead, markers and other clips">Snap</button><button id="markerBtn" title="Toggle marker at playhead">Marker</button><button id="fitTimelineBtn">Fit timeline</button><button id="undoBtn">Undo</button>
           <button id="redoBtn">Redo</button>
         </div>
@@ -161,6 +161,7 @@
         <input id="projectNameInput" type="text" maxlength="80" />
       </label>
 
+      <label>Project notes<textarea id="projectNotes" rows="4" placeholder="Notes, references, or reminders"></textarea></label>
       <label>Autosave backup interval
         <select id="backupIntervalSelect">
           <option value="0">Off</option>
@@ -177,10 +178,11 @@
         <select id="aspectSelect">
           <option value="16:9">16:9 Landscape</option>
           <option value="9:16">9:16 Vertical</option>
-          <option value="1:1">1:1 Square</option>
+          <option value="1:1">1:1 Square</option><option value="4:3">4:3 Classic</option><option value="21:9">21:9 Wide</option><option value="custom">Custom dimensions</option>
         </select>
       </label>
 
+      <div id="customSizeFields" class="two-col" hidden><label>Width (px)<input id="customWidth" type="number" min="64" max="4096" step="2" value="1920"></label><label>Height (px)<input id="customHeight" type="number" min="64" max="4096" step="2" value="1080"></label></div><label class="pc-inline-check"><input id="transparentBackground" type="checkbox"> Transparent project background</label><label>Background / flatten colour<input id="backgroundColor" type="color" value="#000000"></label>
       <div class="dialog-actions">
         <button id="saveSettingsBtn" class="primary">Save settings</button>
       </div>
@@ -193,10 +195,10 @@
         <strong>Export</strong>
         <button id="closeExportDialog" class="icon-btn">✕</button>
       </div>
-      <p class="muted">Exports video, subtitles and mixed audio together as one WebM file.</p>
-      <label>Quality
+      <p class="muted">Exports video, text, masks and mixed audio together. Format support depends on your browser.</p>
+      <label>File type<select id="exportFormat"><option value="webm">WebM</option><option value="mp4">MP4</option><option value="mov">MOV</option><option value="ogg">Ogg video</option></select></label><p id="exportWarning" class="muted" role="status"></p><button id="srtBtn">Download subtitles (.srt)</button><label class="file-button">Import subtitles (.srt)<input type="file" id="importSrt" accept=".srt,text/plain" hidden></label><label>Quality
         <select id="exportQuality">
-          <option value="720">720p</option>
+          <option value="project">Project dimensions</option><option value="720" selected>720p</option>
           <option value="1080">1080p</option>
           <option value="480">480p</option>
         </select>
@@ -208,6 +210,6 @@
     </div>
   </dialog>
 
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>
