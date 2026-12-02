@@ -556,79 +556,91 @@ function oldDrawFit(el,c,canvas,ctx){
   ctx.restore();
 }
 
+// V10.1: multilingual typography. Remote font faces are loaded only when selected.
+const PC_FONTS=[{"name":"Roboto","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"Open Sans","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"Inter","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"Noto Sans","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"Noto Serif","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"IBM Plex Sans","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"Fira Sans","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"Source Sans 3","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"EB Garamond","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"Source Serif 4","group":"Greek / Ελληνικά","bold":true,"italic":true,"boldItalic":true,"sample":"Ελληνικό κείμενο — Καλημέρα"},{"name":"Cairo","group":"Arabic / العربية","bold":true,"italic":false,"boldItalic":false,"sample":"نص عربي — مرحبًا"},{"name":"Tajawal","group":"Arabic / العربية","bold":true,"italic":false,"boldItalic":false,"sample":"نص عربي — مرحبًا"},{"name":"Amiri","group":"Arabic / العربية","bold":true,"italic":true,"boldItalic":true,"sample":"نص عربي — مرحبًا"},{"name":"Noto Sans Arabic","group":"Arabic / العربية","bold":true,"italic":false,"boldItalic":false,"sample":"نص عربي — مرحبًا"},{"name":"Noto Naskh Arabic","group":"Arabic / العربية","bold":true,"italic":false,"boldItalic":false,"sample":"نص عربي — مرحبًا"},{"name":"Montserrat","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Poppins","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Lato","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Raleway","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Oswald","group":"General purpose / Latin","bold":true,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Merriweather","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Playfair Display","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Libre Baskerville","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Lora","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Nunito","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Quicksand","group":"General purpose / Latin","bold":true,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Rubik","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Barlow","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Work Sans","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"DM Sans","group":"General purpose / Latin","bold":true,"italic":true,"boldItalic":true,"sample":"The quick brown fox"},{"name":"Space Grotesk","group":"General purpose / Latin","bold":true,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Bebas Neue","group":"General purpose / Latin","bold":false,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Anton","group":"General purpose / Latin","bold":false,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Pacifico","group":"General purpose / Latin","bold":false,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Dancing Script","group":"General purpose / Latin","bold":true,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Caveat","group":"General purpose / Latin","bold":true,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Lobster","group":"General purpose / Latin","bold":false,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Archivo Black","group":"General purpose / Latin","bold":false,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Abril Fatface","group":"General purpose / Latin","bold":false,"italic":false,"boldItalic":false,"sample":"The quick brown fox"},{"name":"Righteous","group":"General purpose / Latin","bold":false,"italic":false,"boldItalic":false,"sample":"The quick brown fox"}];
+
+const PC_SYSTEM_FONT={name:'',bold:true,italic:true,boldItalic:true,sample:'PocketCut — Ελληνικά — العربية'};
+const fontStylesheets=new Map(),fontLoads=new Map();
+const typographyKeys=['fontFamily','fontWeight','fontItalic','textUnderline','textStrike','textAlign','textDirection','textLineHeight','textPadding','textRadius','textOutline','textOutlineColor','textShadow','textShadowColor','textShadowX','textShadowY','textOpacity','textRotation','textCase'];
+let copiedTypography=null;
+function textFontInfo(c){return PC_FONTS.find(f=>f.name===c.fontFamily)||PC_SYSTEM_FONT;}
+function textFontStyle(c,size){
+ const f=textFontInfo(c), requestedItalic=!!c.fontItalic&&f.italic;
+ const bold=(Number(c.fontWeight??700)>=600)&&f.bold;
+ const italic=requestedItalic&&(!bold||f.boldItalic);
+ return {f,bold,italic,weight:bold?700:400,css:`${italic?'italic':'normal'} ${bold?700:400} ${size}px ${f.name?'"'+f.name+'", ':''}system-ui, sans-serif`,face:`${italic?'italic':'normal'} ${bold?700:400} 24px "${f.name}"`};
+}
+function fontTimeout(p,ms){return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Font loading timed out')),ms);p.then(v=>{clearTimeout(timer);resolve(v);},e=>{clearTimeout(timer);reject(e);});});}
+function fontSheet(spec){
+ const key=spec.f.name+'|'+spec.weight+'|'+spec.italic;
+ if(fontStylesheets.has(key))return fontStylesheets.get(key);
+ const promise=new Promise((resolve,reject)=>{const link=document.createElement('link');link.rel='stylesheet';link.referrerPolicy='no-referrer';link.dataset.pcFont=spec.f.name;
+ const axis=spec.italic?':ital,wght@1,'+spec.weight:':wght@'+spec.weight;
+ link.href='https://fonts.googleapis.com/css2?family='+encodeURIComponent(spec.f.name).replace(/%20/g,'+')+axis+'&display=swap';
+ link.onload=resolve;link.onerror=()=>reject(Error('Could not load font stylesheet'));document.head.append(link);});
+ const job=fontTimeout(promise,10000);fontStylesheets.set(key,job);job.catch(()=>{});return job;
+}
+function textContentFor(c){const t=String(c.text??(c.type==='text'?'Text':''));return c.textCase==='upper'?t.toUpperCase():c.textCase==='lower'?t.toLowerCase():t;}
+function ensureTextFont(c){
+ const spec=textFontStyle(c,24);if(!spec.f.name)return Promise.resolve(true);
+ const text=textContentFor(c)+' '+spec.f.sample;
+ // Never transmit the clip text: it is used only by the local FontFaceSet to choose unicode subsets.
+ const key=spec.face+'|'+text;const known=fontLoads.get(key);if(known)return known;
+ const job=(async()=>{try{if(!document.fonts?.load)throw Error('Font loading unsupported');await fontSheet(spec);const faces=await fontTimeout(document.fonts.load(spec.face,text),10000);if(!faces.length)throw Error('Font face unavailable');return true;}catch(err){console.warn('PocketCut font:',spec.f.name,err.message);return false;}})();
+ fontLoads.set(key,job);if(fontLoads.size>256)fontLoads.delete(fontLoads.keys().next().value);
+ job.then(ok=>{if(ok&&!state.isExporting&&!state.isPlaying)renderPreview();});return job;
+}
+async function prepareProjectFonts(t=null){
+ const clips=state.project.tracks.filter(tr=>!tr.hidden).flatMap(tr=>tr.clips).filter(c=>['text','subtitle'].includes(c.type)&&(t===null||clipIsActive(c,t))&&textFontInfo(c).name);
+ const results=await Promise.all(clips.map(async c=>({name:textFontInfo(c).name,ok:await ensureTextFont(c)})));
+ return [...new Set(results.filter(r=>!r.ok).map(r=>r.name))];
+}
+function textDirectionFor(s,c){if(c.textDirection==='rtl'||c.textDirection==='ltr')return c.textDirection;
+ // Resolve the first strong letter, ignoring numbers and punctuation. Preserve Arabic shaping and bidi runs.
+ for(const ch of s){if(!/\p{L}/u.test(ch))continue;return /[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(ch)?'rtl':'ltr';}return 'ltr';}
+function renderTypographyInspector(c){
+ const panel=document.createElement('div');panel.className='pc-field-grid pc-typography';
+ const sample=document.createElement('div');sample.className='pc-font-sample';sample.dir='auto';
+ const status=document.createElement('div');status.className='muted pc-font-status';status.setAttribute('aria-live','polite');
+ const controls={};
+ const update=()=>{const info=textFontInfo(c),style=textFontStyle(c,24);controls.fontWeight.disabled=!info.bold;controls.fontItalic.disabled=!info.italic||(style.bold&&!info.boldItalic);controls.fontWeight.checked=style.bold;controls.fontItalic.checked=style.italic;sample.style.font=style.css;sample.textContent=textContentFor(c).slice(0,160)||info.sample;sample.style.textDecoration=[c.textUnderline?'underline':'',c.textStrike?'line-through':''].filter(Boolean).join(' ')||'none';sample.style.textAlign=c.textAlign||'center';sample.dir=c.textDirection==='rtl'||c.textDirection==='ltr'?c.textDirection:'auto';status.textContent=info.name?'Loading '+info.name+'…':'System font (offline).';const token=++update.token;ensureTextFont(c).then(ok=>{if(token!==update.token||!status.isConnected)return;status.textContent=info.name?(ok?'Font ready · '+info.name:'Font unavailable — using system fallback. Check your connection.'):'System font (offline).';});};update.token=0;
+ const apply=(key,val)=>{commitHistory();c[key]=val;if(key==='fontFamily'||key==='fontWeight'){const f=textFontInfo(c);if(!f.bold)c.fontWeight=400;if(!f.italic||((c.fontWeight??700)>=600&&!f.boldItalic))c.fontItalic=false;}refreshClipUI();update();$('#undoBtn').disabled=!state.history.length;$('#redoBtn').disabled=!state.future.length;};
+ const field=(label,key,type,def,min,max,step)=>{const l=document.createElement('label');l.textContent=label;const e=document.createElement(type==='select'?'select':'input');e.dataset.typography=key;controls[key]=e;
+ if(type==='select'){for(const [v,t] of Object.entries(min)){const o=document.createElement('option');o.value=v;o.textContent=t;e.append(o);}e.value=c[key]??def;}
+ else{e.type=type;if(type==='checkbox')e.checked=key==='fontWeight'?(c.fontWeight??700)>=600:!!(c[key]??def);else{e.value=c[key]??def;if(type==='number'){e.min=min;e.max=max;e.step=step;}}}
+ e.onchange=()=>{if(type==='number'&&!Number.isFinite(e.valueAsNumber))return;const val=type==='number'?clamp(e.valueAsNumber,min,max):type==='checkbox'?(key==='fontWeight'?(e.checked?700:400):e.checked):e.value;if(type==='number')e.value=val;apply(key,val);};l.append(e);panel.append(l);return e;};
+ const label=document.createElement('label');label.textContent='Font family (40 open-source families)';label.className='pc-font-wide';const picker=document.createElement('select');picker.dataset.typography='fontFamily';controls.fontFamily=picker;picker.add(new Option('System default (offline)',''));for(const group of [...new Set(PC_FONTS.map(f=>f.group))]){const optgroup=document.createElement('optgroup');optgroup.label=group;for(const f of PC_FONTS.filter(f=>f.group===group))optgroup.append(new Option(f.name,f.name));picker.append(optgroup);}picker.value=textFontInfo(c).name;picker.onchange=()=>apply('fontFamily',picker.value);label.append(picker);panel.append(label,sample,status);
+ field('Bold','fontWeight','checkbox',true);field('Italic','fontItalic','checkbox',false);field('Underline','textUnderline','checkbox',false);field('Strikethrough','textStrike','checkbox',false);
+ field('Alignment','textAlign','select','center',{left:'Left',center:'Center',right:'Right'});field('Reading direction','textDirection','select','auto',{auto:'Automatic',ltr:'Left to right',rtl:'Right to left'});
+ field('Letter case','textCase','select','original',{original:'Original',upper:'Uppercase',lower:'Lowercase'});field('Line spacing','textLineHeight','number',c.type==='subtitle'?1.25:1.22,.7,3,.05);
+ field('Box padding (em)','textPadding','number',.28,0,2,.05);field('Box corner radius (em)','textRadius','number',0,0,2,.05);
+ field('Outline (% of font size)','textOutline','number',c.type==='subtitle'?12:0,0,30,1);field('Outline colour','textOutlineColor','color','#000000');
+ field('Shadow blur (em)','textShadow','number',0,0,2,.05);field('Shadow colour','textShadowColor','color','#000000');field('Shadow X (em)','textShadowX','number',0,-2,2,.05);field('Shadow Y (em)','textShadowY','number',0,-2,2,.05);
+ field('Text & box opacity','textOpacity','number',1,0,1,.05);field('Rotation (°)','textRotation','number',0,-360,360,1);
+ const row=document.createElement('div');row.className='pc-font-wide pc-font-actions';const retry=document.createElement('button');retry.type='button';retry.textContent='Retry font loading';retry.onclick=()=>{const name=textFontInfo(c).name;if(!name)return;for(const k of fontStylesheets.keys())if(k.startsWith(name+'|'))fontStylesheets.delete(k);for(const k of fontLoads.keys())if(k.includes('"'+name+'"|'))fontLoads.delete(k);for(const link of document.querySelectorAll('link[data-pc-font]'))if(link.dataset.pcFont===name)link.remove();update();};const copy=document.createElement('button');copy.type='button';copy.textContent='Copy typography';copy.onclick=()=>{copiedTypography=Object.fromEntries(typographyKeys.filter(k=>c[k]!==undefined).map(k=>[k,c[k]]));copiedTypography.fontWeight=c.fontWeight??700;copiedTypography.textLineHeight=c.textLineHeight??(c.type==='subtitle'?1.25:1.22);copiedTypography.textOutline=c.textOutline??(c.type==='subtitle'?12:0);paste.disabled=false;};const paste=document.createElement('button');paste.type='button';paste.textContent='Paste typography';paste.disabled=!copiedTypography;paste.onclick=()=>{if(!copiedTypography)return;commitHistory();for(const k of typographyKeys)delete c[k];Object.assign(c,copiedTypography);renderAll();};const reset=document.createElement('button');reset.type='button';reset.textContent='Reset typography';reset.onclick=()=>{commitHistory();for(const k of typographyKeys)delete c[k];renderAll();};row.append(copy,paste,reset,retry);panel.append(row);
+ const note=document.createElement('div');note.className='muted pc-font-wide';note.textContent='Font files load from Google Fonts when used. Unavailable styles are disabled. Mixed scripts may use a fallback for unsupported characters.';panel.append(note);
+ panel.addEventListener('pc-text-change',update);els.inspector.append(makeSection('Typography • fonts & styling',panel,true));update();
+}
 function drawTextLayer(c,canvas,ctx){
- if(c.type==="subtitle"){
-    const fontSize=Math.max(10,Math.round(canvas.height*(c.fontScale||0.045)));
-    ctx.save();
-    ctx.font=`700 ${fontSize}px system-ui, sans-serif`;
-    ctx.textAlign="center";
-    ctx.textBaseline="middle";
-
-    const widthFrac=clamp(Number(c.textWidth ?? .86),.10,.98);
-    const maxW=canvas.width*widthFrac;
-    const lines=wrapCanvasText(ctx,c.text||"",maxW);
-    const lineH=fontSize*1.25;
-    const textH=Math.max(lineH,lines.length*lineH);
-    const centerX=canvas.width*clamp(Number(c.x ?? .5),0,1);
-    const centerY=canvas.height*clamp(Number(c.y ?? .90),0,1);
-    const padding=Math.max(6,fontSize*.28);
-    const bgOpacity=clamp(Number(c.bgOpacity ?? 0),0,1);
-
-    if(bgOpacity>0){
-      ctx.fillStyle=hexToRgba(c.bgColor||"#000000",bgOpacity);
-      ctx.fillRect(
-        centerX-maxW/2-padding,
-        centerY-textH/2-padding,
-        maxW+padding*2,
-        textH+padding*2
-      );
-    }
-
-    lines.forEach((ln,i)=>{
-      const y=centerY-(textH/2)+(i+.5)*lineH;
-      ctx.lineWidth=Math.max(3,fontSize*.12);
-      ctx.strokeStyle="rgba(0,0,0,.78)";
-      ctx.strokeText(ln,centerX,y);
-      ctx.fillStyle=c.color||"#ffffff";
-      ctx.fillText(ln,centerX,y);
-    });
-    ctx.restore();
-
- }else{
-    const fontSize=Math.max(10,Math.round(canvas.height*(c.fontScale||0.06)));
-    ctx.save();
-    ctx.font=`${c.fontWeight||700} ${fontSize}px system-ui, sans-serif`;
-    ctx.textAlign="center";
-    ctx.textBaseline="middle";
-
-    const widthFrac=clamp(Number(c.textWidth ?? .55),.08,.98);
-    const maxW=canvas.width*widthFrac;
-    const lines=wrapCanvasText(ctx,c.text||"Text",maxW);
-    const lineH=fontSize*1.22;
-    const textH=Math.max(lineH,lines.length*lineH);
-    const centerX=canvas.width*clamp(Number(c.x ?? .5),0,1);
-    const centerY=canvas.height*clamp(Number(c.y ?? .5),0,1);
-    const padding=Math.max(6,fontSize*.28);
-    const bgOpacity=clamp(Number(c.bgOpacity ?? 0),0,1);
-
-    if(bgOpacity>0){
-      ctx.fillStyle=hexToRgba(c.bgColor||"#000000",bgOpacity);
-      ctx.fillRect(
-        centerX-maxW/2-padding,
-        centerY-textH/2-padding,
-        maxW+padding*2,
-        textH+padding*2
-      );
-    }
-
-    lines.forEach((ln,i)=>{
-      const y=centerY-(textH/2)+(i+.5)*lineH;
-      ctx.fillStyle=c.color||"#ffffff";
-      ctx.fillText(ln,centerX,y);
-    });
-    ctx.restore();
-
+ const sub=c.type==='subtitle',fontSize=Math.max(10,Math.round(canvas.height*(c.fontScale||(sub?.045:.06))));
+ const style=textFontStyle(state.fontFallbackNames?.has(textFontInfo(c).name)?{...c,fontFamily:''}:c,fontSize);if(!state.isExporting)ensureTextFont(c);
+ ctx.save();ctx.font=style.css;ctx.textBaseline='middle';
+ const align=['left','center','right'].includes(c.textAlign)?c.textAlign:'center';ctx.textAlign=align;
+ const maxW=canvas.width*clamp(nval(c,'textWidth',sub?.86:.55),.08,.98);
+ const lineH=fontSize*clamp(nval(c,'textLineHeight',sub?1.25:1.22),.7,3);
+ const lines=[];for(const paragraph of textContentFor(c).split(/\r?\n/)){const dir=textDirectionFor(paragraph,c);ctx.direction=dir;for(const text of wrapCanvasText(ctx,paragraph,maxW))lines.push({text,dir});}
+ const textH=Math.max(lineH,lines.length*lineH),padding=c.textPadding==null?Math.max(6,fontSize*.28):fontSize*clamp(nval(c,'textPadding',.28),0,2);
+ const x=canvas.width*clamp(nval(c,'x',.5),0,1),y=canvas.height*clamp(nval(c,'y',sub?.90:.5),0,1);
+ ctx.translate(x,y);ctx.rotate(nval(c,'textRotation',0)*Math.PI/180);ctx.globalAlpha=clamp(nval(c,'textOpacity',1),0,1);
+ const bgOpacity=clamp(nval(c,'bgOpacity',0),0,1);if(bgOpacity>0){ctx.fillStyle=hexToRgba(c.bgColor||'#000000',bgOpacity);const bw=maxW+padding*2,bh=textH+padding*2,r=Math.min(bw/2,bh/2,fontSize*clamp(nval(c,'textRadius',0),0,2));if(r&&ctx.roundRect){ctx.beginPath();ctx.roundRect(-bw/2,-bh/2,bw,bh,r);ctx.fill();}else ctx.fillRect(-bw/2,-bh/2,bw,bh);}
+ const ax=align==='left'?-maxW/2:align==='right'?maxW/2:0;
+ for(let i=0;i<lines.length;i++){const {text,dir}=lines[i],ly=-textH/2+(i+.5)*lineH;ctx.direction=dir;ctx.save();
+ const shadow=nval(c,'textShadow',0),sx=nval(c,'textShadowX',0),sy=nval(c,'textShadowY',0);if(shadow||sx||sy){ctx.shadowColor=c.textShadowColor||'#000000';ctx.shadowBlur=fontSize*clamp(shadow,0,2);ctx.shadowOffsetX=fontSize*sx;ctx.shadowOffsetY=fontSize*sy;}
+ const outline=clamp(nval(c,'textOutline',sub?12:0),0,30);if(outline){ctx.lineWidth=sub&&c.textOutline==null?Math.max(3,fontSize*.12):Math.max(.5,fontSize*outline/100);ctx.lineJoin='round';ctx.strokeStyle=c.textOutlineColor||(sub?'rgba(0,0,0,.78)':'#000000');ctx.strokeText(text,ax,ly,maxW);}
+ ctx.fillStyle=c.color||'#ffffff';ctx.fillText(text,ax,ly,maxW);ctx.restore();
+ if(c.textUnderline||c.textStrike){const width=Math.min(maxW,ctx.measureText(text).width),left=align==='left'?ax:align==='right'?ax-width:ax-width/2;ctx.fillStyle=c.color||'#ffffff';const thick=Math.max(1,fontSize*.055);if(c.textUnderline)ctx.fillRect(left,ly+fontSize*.43,width,thick);if(c.textStrike)ctx.fillRect(left,ly-fontSize*.04,width,thick);}
  }
+ ctx.restore();
 }
 function renderPreview(){
  configureCanvas();if(!state.isExporting)syncPreviewPlayback();const canvas=els.canvas,w=canvas.width,h=canvas.height;
@@ -869,6 +881,7 @@ function renderInspector(){
         upsertKeyframe(c,state.currentTime-c.start,{[key]:value});
       }else c[key]=value;
       refreshClipUI();
+      if(key==='text')els.inspector.querySelector('.pc-typography')?.dispatchEvent(new Event('pc-text-change'));
     };
     lab.appendChild(input); basic.appendChild(lab);
   }
@@ -895,6 +908,7 @@ function renderInspector(){
     els.inspector.appendChild(durationTools);
   }
 
+  if(["text","subtitle"].includes(c.type))renderTypographyInspector(c);
   renderEffectInspector(c,sel.track);
   if(["video","image","mask"].includes(c.type)) renderKeyframeEditor(c);
 }
@@ -1915,14 +1929,14 @@ function updatePreviewAudio(r,c,t,gain){const ac=state.previewAudio;try{r.audioS
 async function exportWebM(){
  if(state.isExporting)return;if(state.project.transparent&&!['webm','mov'].includes($('#exportFormat').value)&&!confirm('This project may contain transparent areas. This format will flatten transparency to the background colour. Continue?'))return;const status=$('#exportStatus'),duration=projectDuration();if(!duration){status.textContent='Nothing to export.';return;}if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){status.textContent='WebM recording is unavailable in this browser.';return;}
  const oldTime=state.currentTime,oldPlaying=state.isPlaying,oldSide=state.exportRenderLongSide;pause();state.isExporting=true;state.cancelExport=false;$('#startExportBtn').disabled=true;$('#cancelExportBtn').disabled=false;let ac,source,stream,rec;const chunks=[];
- try{const quality=$('#exportQuality').value,q=Number(quality)||1080,aspect=getAspect(),fps=Number($('#exportFps').value)||30,out=document.createElement('canvas'),format=$('#exportFormat').value;const dims=quality==='project'?projectSize():aspect>=1?[evenDimension(q*aspect,q),q]:[q,evenDimension(q/aspect,q)];[out.width,out.height]=dims;const oc=out.getContext('2d',{alpha:true});state.exportSize=dims;state.exportRenderLongSide=Math.max(...dims);const videos=await prepareExportVideoRuntimes(status);for(const v of videos){v.el.muted=true;v.runtime=state.clipRuntime.get(v.c.id);}
+ try{status.textContent='Loading project fonts…';const failedFonts=await prepareProjectFonts();if(state.cancelExport)return;if(failedFonts.length&&!confirm('These fonts could not load: '+failedFonts.join(', ')+'. Export using system fallback fonts?')){status.textContent='Export stopped: selected fonts unavailable.';return;}state.fontFallbackNames=new Set(failedFonts);const quality=$('#exportQuality').value,q=Number(quality)||1080,aspect=getAspect(),fps=Number($('#exportFps').value)||30,out=document.createElement('canvas'),format=$('#exportFormat').value;const dims=quality==='project'?projectSize():aspect>=1?[evenDimension(q*aspect,q),q]:[q,evenDimension(q/aspect,q)];[out.width,out.height]=dims;const oc=out.getContext('2d',{alpha:true});state.exportSize=dims;state.exportRenderLongSide=Math.max(...dims);const videos=await prepareExportVideoRuntimes(status);for(const v of videos){v.el.muted=true;v.runtime=state.clipRuntime.get(v.c.id);}
  const hasAudio=state.project.tracks.some(t=>!t.muted&&t.clips.some(c=>['audio','video'].includes(c.type)&&!c.muted&&nval(c,'volume',1)>0));const mix=hasAudio?await renderAudioMix(duration,status):{buffer:null,skipped:[]};if(state.cancelExport)return;
  const vs=out.captureStream(fps);const tracks=[...vs.getVideoTracks()];if(mix.buffer){const AC=window.AudioContext||window.webkitAudioContext;ac=new AC();await ac.resume();const dest=ac.createMediaStreamDestination();source=ac.createBufferSource();source.buffer=mix.buffer;source.connect(dest);tracks.push(...dest.stream.getAudioTracks());}
  stream=new MediaStream(tracks);const mime=formatMime(format);if(!mime)throw Error('Selected format is not supported by this browser');rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:q>=1080?10000000:q>=720?6000000:3000000,audioBitsPerSecond:192000});rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};const stopped=new Promise((resolve,reject)=>{rec.onstop=resolve;rec.onerror=e=>reject(e.error||Error('Recording failed'));});
  let active=new Set();async function draw(t){state.currentTime=t;const jobs=[],next=new Set();for(const v of videos){if(!clipIsActive(v.c,t))continue;next.add(v.c.id);const el=v.el,target=clamp(clipLocalTime(v.c,t),0,Math.max(0,v.media.duration-.01)),speed=clipSpeed(v.c);el.muted=true;const manual=v.c.reverse||speed>16;const entering=!active.has(v.c.id);if(entering||manual||Math.abs(el.currentTime-target)>.45){if(!el.seeking){jobs.push((async()=>{el.pause();await seekMediaElement(el,target,250);if(!manual){try{el.playbackRate=speed;el.play().catch(()=>{});}catch{}}})());}}else if(!manual&&el.paused){try{el.playbackRate=speed;el.play().catch(()=>{});}catch{}}}for(const v of videos)if(!next.has(v.c.id))v.el.pause();await Promise.all(jobs);active=next;await prepareGifFrames(t);renderPreview();oc.clearRect(0,0,out.width,out.height);if(format!=='webm'&&format!=='mov'){oc.fillStyle=state.project.backgroundColor||'#000000';oc.fillRect(0,0,out.width,out.height);}oc.drawImage(els.canvas,0,0,out.width,out.height);}
  await draw(0);rec.start(1000);if(source)source.start();const start=performance.now();let next=0,lastPct=-1;while(!state.cancelExport){const elapsed=(performance.now()-start)/1000;if(elapsed>=duration)break;if(elapsed>=next){await draw(Math.min(duration-.0001,elapsed));next=(Math.floor(elapsed*fps)+1)/fps;const pct=Math.floor(elapsed/duration*100);if(pct!==lastPct){status.textContent=`Rendering ${pct}% · ${fps} fps target`;lastPct=pct;}}await new Promise(r=>setTimeout(r,Math.max(1,Math.min(10,(next-(performance.now()-start)/1000)*1000))));}
  if(rec.state!=='inactive')rec.stop();await stopped;if(state.cancelExport){status.textContent='Export cancelled.';return;}const blob=new Blob(chunks,{type:rec.mimeType||mime});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=(state.project.name.replace(/[^\w-]+/g,'_')||'pocketcut')+'.'+format;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);status.textContent=mix.skipped.length?'Export complete; some audio could not be decoded.':'Export complete.';
- }catch(e){console.error(e);status.textContent='Export failed: '+(e.message||e);}finally{if(rec&&rec.state!=='inactive')try{rec.stop();}catch{}try{source?.stop();}catch{}stream?.getTracks().forEach(t=>t.stop());if(ac)try{await ac.close();}catch{}pausePreviewPlayback();state.exportRenderLongSide=oldSide;state.exportSize=null;state.isExporting=false;state.currentTime=oldTime;$('#startExportBtn').disabled=false;$('#cancelExportBtn').disabled=true;if(state.cancelExport)status.textContent='Export cancelled.';renderAll();if(oldPlaying&&!state.cancelExport)play();}
+ }catch(e){console.error(e);status.textContent='Export failed: '+(e.message||e);}finally{if(rec&&rec.state!=='inactive')try{rec.stop();}catch{}try{source?.stop();}catch{}stream?.getTracks().forEach(t=>t.stop());if(ac)try{await ac.close();}catch{}pausePreviewPlayback();state.exportRenderLongSide=oldSide;state.exportSize=null;state.fontFallbackNames=null;state.isExporting=false;state.currentTime=oldTime;$('#startExportBtn').disabled=false;$('#cancelExportBtn').disabled=true;if(state.cancelExport)status.textContent='Export cancelled.';renderAll();if(oldPlaying&&!state.cancelExport)play();}
 }
 
 // V10: adjustment masks, extended processing, project canvas and output controls.
@@ -1964,7 +1978,7 @@ function formatMime(format){const list={webm:['video/webm;codecs=vp8,opus','vide
 function refreshExportWarning(){const format=$('#exportFormat').value;$('#exportWarning').textContent=state.project.transparent?(['webm','mov'].includes(format)?'Transparent background enabled. Alpha preservation depends on your browser encoder; verify the exported file.':'Warning: this project may contain transparent areas. This format will flatten them to the background colour.'):'Background is opaque. Only formats supported by your browser are enabled.';}
 function downloadFile(blob,extension){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(state.project.name.replace(/[^\w-]+/g,'_')||'pocketcut')+'.'+extension;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);}
 function exportSrt(){const clips=state.project.tracks.filter(t=>t.type==='subtitle'&&!t.hidden).flatMap(t=>t.clips).sort((a,b)=>a.start-b.start);if(!clips.length){alert('No subtitles to export.');return;}const stamp=t=>{const ms=Math.max(0,Math.round(t*1000));return new Date(ms).toISOString().slice(11,23).replace('.',',');};downloadFile(new Blob([clips.map((c,i)=>`${i+1}\n${stamp(c.start)} --> ${stamp(c.start+c.duration)}\n${c.text||''}\n`).join('\n')],{type:'text/plain;charset=utf-8'}),'srt');}
-function snapshotPNG(){if(state.isExporting)return;const saved=state.exportSize;try{state.exportSize=projectSize();renderPreview();els.canvas.toBlob(b=>{if(b)downloadFile(b,'png');},'image/png');}finally{state.exportSize=saved;renderPreview();}}
+async function snapshotPNG(){if(state.isExporting)return;const t=state.currentTime,failed=await prepareProjectFonts(t);if(state.isExporting)return;if(failed.length&&!confirm('Fonts unavailable: '+failed.join(', ')+'. Save with system fallback fonts?'))return;const saved=state.exportSize,oldTime=state.currentTime;try{state.fontFallbackNames=new Set(failed);state.currentTime=t;state.exportSize=projectSize();renderPreview();els.canvas.toBlob(b=>{if(b)downloadFile(b,'png');},'image/png');}finally{state.fontFallbackNames=null;state.currentTime=oldTime;state.exportSize=saved;renderPreview();}}
 const CUSTOM_FILTER_KEYS=['filterPreset','brightness','contrast','saturation','hue','gray','sepia','invertAmount','vignette','blur','blurType','pixelate'];
 let customFilters=(()=>{try{const p=JSON.parse(safeLocalGet('pc-custom-filters')||'{}');return p&&typeof p==='object'&&!Array.isArray(p)?p:{};}catch{return {};}})();
 function renderCustomFilterTools(c){const box=document.createElement('div');box.className='pc-field-grid';const select=document.createElement('select');select.setAttribute('aria-label','Saved custom filter');const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Select saved filter';select.append(placeholder);for(const name of Object.keys(customFilters)){const o=document.createElement('option');o.value=name;o.textContent=name;select.append(o);}const save=document.createElement('button');save.textContent='Save current as preset';save.onclick=()=>{const name=prompt('Custom filter name')?.trim().slice(0,60);if(!name||['__proto__','constructor','prototype'].includes(name))return;if(Object.hasOwn(customFilters,name)&&!confirm('Overwrite this preset?'))return;customFilters[name]=Object.fromEntries(CUSTOM_FILTER_KEYS.filter(k=>c[k]!=null).map(k=>[k,c[k]]));safeLocalSet('pc-custom-filters',JSON.stringify(customFilters));renderInspector();};const apply=document.createElement('button');apply.textContent='Apply preset';apply.onclick=()=>{if(!Object.hasOwn(customFilters,select.value))return;commitHistory();for(const k of CUSTOM_FILTER_KEYS){delete c[k];if(customFilters[select.value][k]!=null)c[k]=customFilters[select.value][k];}renderAll();};const del=document.createElement('button');del.textContent='Delete preset';del.onclick=()=>{if(!Object.hasOwn(customFilters,select.value))return;delete customFilters[select.value];safeLocalSet('pc-custom-filters',JSON.stringify(customFilters));renderInspector();};box.append(select,save,apply,del);els.inspector.append(makeSection('Saved custom filters',box));}

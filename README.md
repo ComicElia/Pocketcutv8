@@ -1,2 +1,2 @@
-# Pocketcutv8
-Some website i made for personal use
+this is my video editor thing I think: https://comicelia.github.io/Pocketcutv8/
+
