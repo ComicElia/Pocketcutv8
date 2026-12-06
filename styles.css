@@ -367,3 +367,6 @@ body.preview-fallback-fullscreen{overflow:hidden}
 .pc-typography select{max-width:100%;min-width:0}
 .pc-typography input:disabled{opacity:.45}
 .pc-font-status{font-size:12px;overflow-wrap:anywhere}
+
+/* V10.2 */
+#gapScope{max-width:155px;min-height:32px}.pc-field-grid input[type=file]{width:100%;min-width:0;font-size:12px}.pc-field-grid label{min-width:0}

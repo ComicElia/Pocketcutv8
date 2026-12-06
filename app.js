@@ -472,7 +472,7 @@ function wrapCanvasText(ctx,text,maxWidth){
   return lines;
 }
 
-const VISUAL_KEYS=["opacity","scale","x","y","rotation"];
+const VISUAL_KEYS=["opacity","scale","x","y","rotation","stretchX","stretchY","rotationX","rotationY"];
 const KEYFRAME_EASINGS=[
   ["linear","Linear"],
   ["ease-in","Ease In"],
@@ -493,7 +493,7 @@ function applyKeyframeEasing(name,t){
 }
 function baseVisualProps(c){
   return {
-    opacity:c.opacity ?? 1, scale:c.scale ?? 1, x:c.x ?? .5, y:c.y ?? .5, rotation:c.rotation ?? 0
+    opacity:c.opacity ?? 1, scale:c.scale ?? 1, x:c.x ?? .5, y:c.y ?? (c.type==="subtitle"?.90:.5), rotation:c.rotation ?? 0, stretchX:c.stretchX ?? 1, stretchY:c.stretchY ?? 1, rotationX:c.rotationX ?? 0, rotationY:c.rotationY ?? 0
   };
 }
 function visualPropsAt(c,t){
@@ -532,6 +532,11 @@ function upsertKeyframe(c,local,overrides={}){
   if(found) Object.assign(found,values); else c.keyframes.push(values);
   c.keyframes.sort((a,b)=>a.time-b.time);
 }
+// Orthographic projection of a flat plane rotated around local X then Y, then Z.
+function axisTransform(ctx,p){
+ const a=(p.rotationX||0)*Math.PI/180,b=(p.rotationY||0)*Math.PI/180;
+ ctx.transform(Math.cos(b)*(p.stretchX??1),0,Math.sin(b)*Math.sin(a)*(p.stretchY??1),Math.cos(a)*(p.stretchY??1),0,0);
+}
 function clipOpacity(c,t){
   let op=visualPropsAt(c,t).opacity;
   const local=t-c.start;
@@ -563,7 +568,25 @@ const PC_SYSTEM_FONT={name:'',bold:true,italic:true,boldItalic:true,sample:'Pock
 const fontStylesheets=new Map(),fontLoads=new Map();
 const typographyKeys=['fontFamily','fontWeight','fontItalic','textUnderline','textStrike','textAlign','textDirection','textLineHeight','textPadding','textRadius','textOutline','textOutlineColor','textShadow','textShadowColor','textShadowX','textShadowY','textOpacity','textRotation','textCase'];
 let copiedTypography=null;
-function textFontInfo(c){return PC_FONTS.find(f=>f.name===c.fontFamily)||PC_SYSTEM_FONT;}
+const localFonts=new Map();
+function textFontInfo(c){return localFonts.get(c.fontFamily)||PC_FONTS.find(f=>f.name===c.fontFamily)||(String(c.fontFamily||'').startsWith('PC Local ')?{name:c.fontFamily,label:'Missing imported font',local:true,bold:false,italic:false,boldItalic:false,sample:'PocketCut'}:PC_SYSTEM_FONT);}
+async function registerLocalFont(row){
+ const info={name:row.family,label:row.label,group:'Imported fonts',local:true,bold:false,italic:false,boldItalic:false,sample:'PocketCut — Ελληνικά — العربية',faces:new Set()};
+ for(const [key,file] of Object.entries(row.faces||{})){
+  if(!file)continue;
+  try{const face=new FontFace(row.family,await file.arrayBuffer(),{weight:key.includes('bold')?'700':'400',style:key.includes('italic')?'italic':'normal'});await face.load();document.fonts.add(face);info.faces.add(key);}catch(e){if(key==='regular')throw e;console.warn('Optional font face failed',e);}
+ }
+ if(!info.faces.has('regular'))throw Error('Regular font file required');
+ info.bold=info.faces.has('bold');info.italic=info.faces.has('italic');info.boldItalic=info.faces.has('bolditalic');localFonts.set(row.family,info);return info;
+}
+async function restoreLocalFonts(){for(const row of await dbAll(MEDIA_STORE)){if(row?.kind==='pc-local-font')try{await registerLocalFont(row);}catch(e){console.warn('Imported font unavailable',e);}}}
+function renderLocalFontTools(c){
+ const d=document.createElement('details');d.className='pc-section';const s=document.createElement('summary');s.textContent='Import your own font';d.append(s);const panel=document.createElement('div');panel.className='pc-field-grid';
+ const name=document.createElement('input');name.placeholder='Family display name';name.maxLength=80;const nameLabel=document.createElement('label');nameLabel.textContent='Font name (optional)';nameLabel.append(name);panel.append(nameLabel);
+ const files={};for(const [key,label] of [['regular','Regular font (required)'],['bold','Bold face (optional)'],['italic','Italic face (optional)'],['bolditalic','Bold italic face (optional)']]){const l=document.createElement('label');l.textContent=label;const i=document.createElement('input');i.type='file';i.accept='.ttf,.otf,.woff,.woff2';files[key]=i;l.append(i);panel.append(l);}
+ const btn=document.createElement('button');btn.type='button';btn.textContent='Import & use font';const status=document.createElement('div');status.className='muted pc-font-wide';status.textContent='TTF, OTF, WOFF or WOFF2. Use fonts you have permission to use. Stored on this device only.';panel.append(btn,status);d.append(panel);els.inspector.append(d);
+ btn.onclick=async()=>{if(state.isExporting)return;const faces=Object.fromEntries(Object.entries(files).filter(([k,i])=>i.files[0]).map(([k,i])=>[k,i.files[0]]));if(!faces.regular){status.textContent='Choose a regular font file first.';return;}if(Object.values(faces).some(f=>f.size>20*1024*1024)){status.textContent='Maximum 20 MB per font face.';return;}btn.disabled=true;try{const family='PC Local '+uid(),row={id:'font:'+family,kind:'pc-local-font',family,label:name.value.trim()||faces.regular.name.replace(/\.[^.]+$/,''),faces};const info=await registerLocalFont(row);await dbPut(MEDIA_STORE,row);const saved=!!(await dbGet(MEDIA_STORE,row.id));if(selectedClip()?.clip===c&&!selectedClip().track.locked&&!state.isExporting){commitHistory();c.fontFamily=family;c.fontWeight=400;c.fontItalic=false;renderAll();}if(!saved)alert('Font imported for this session, but local storage could not save it. Re-import after reloading.');else if(Object.keys(faces).length!==info.faces.size)alert('Regular face imported, but one or more optional faces could not be loaded.');}catch(e){status.textContent='Font import failed: '+e.message;}finally{btn.disabled=false;}};
+}
 function textFontStyle(c,size){
  const f=textFontInfo(c), requestedItalic=!!c.fontItalic&&f.italic;
  const bold=(Number(c.fontWeight??700)>=600)&&f.bold;
@@ -583,6 +606,7 @@ function fontSheet(spec){
 function textContentFor(c){const t=String(c.text??(c.type==='text'?'Text':''));return c.textCase==='upper'?t.toUpperCase():c.textCase==='lower'?t.toLowerCase():t;}
 function ensureTextFont(c){
  const spec=textFontStyle(c,24);if(!spec.f.name)return Promise.resolve(true);
+ if(spec.f.local)return Promise.resolve(localFonts.has(spec.f.name));
  const text=textContentFor(c)+' '+spec.f.sample;
  // Never transmit the clip text: it is used only by the local FontFaceSet to choose unicode subsets.
  const key=spec.face+'|'+text;const known=fontLoads.get(key);if(known)return known;
@@ -603,13 +627,13 @@ function renderTypographyInspector(c){
  const sample=document.createElement('div');sample.className='pc-font-sample';sample.dir='auto';
  const status=document.createElement('div');status.className='muted pc-font-status';status.setAttribute('aria-live','polite');
  const controls={};
- const update=()=>{const info=textFontInfo(c),style=textFontStyle(c,24);controls.fontWeight.disabled=!info.bold;controls.fontItalic.disabled=!info.italic||(style.bold&&!info.boldItalic);controls.fontWeight.checked=style.bold;controls.fontItalic.checked=style.italic;sample.style.font=style.css;sample.textContent=textContentFor(c).slice(0,160)||info.sample;sample.style.textDecoration=[c.textUnderline?'underline':'',c.textStrike?'line-through':''].filter(Boolean).join(' ')||'none';sample.style.textAlign=c.textAlign||'center';sample.dir=c.textDirection==='rtl'||c.textDirection==='ltr'?c.textDirection:'auto';status.textContent=info.name?'Loading '+info.name+'…':'System font (offline).';const token=++update.token;ensureTextFont(c).then(ok=>{if(token!==update.token||!status.isConnected)return;status.textContent=info.name?(ok?'Font ready · '+info.name:'Font unavailable — using system fallback. Check your connection.'):'System font (offline).';});};update.token=0;
+ const update=()=>{const info=textFontInfo(c),style=textFontStyle(c,24);controls.fontWeight.disabled=!info.bold;controls.fontItalic.disabled=!info.italic||(style.bold&&!info.boldItalic);controls.fontWeight.checked=style.bold;controls.fontItalic.checked=style.italic;sample.style.font=style.css;sample.textContent=textContentFor(c).slice(0,160)||info.sample;sample.style.textDecoration=[c.textUnderline?'underline':'',c.textStrike?'line-through':''].filter(Boolean).join(' ')||'none';sample.style.textAlign=c.textAlign||'center';sample.dir=c.textDirection==='rtl'||c.textDirection==='ltr'?c.textDirection:'auto';status.textContent=info.name?'Loading '+info.name+'…':'System font (offline).';const token=++update.token;ensureTextFont(c).then(ok=>{if(token!==update.token||!status.isConnected)return;status.textContent=info.name?(ok?'Font ready · '+(info.label||info.name):'Font unavailable — using system fallback. Re-import or check your connection.'):'System font (offline).';});};update.token=0;
  const apply=(key,val)=>{commitHistory();c[key]=val;if(key==='fontFamily'||key==='fontWeight'){const f=textFontInfo(c);if(!f.bold)c.fontWeight=400;if(!f.italic||((c.fontWeight??700)>=600&&!f.boldItalic))c.fontItalic=false;}refreshClipUI();update();$('#undoBtn').disabled=!state.history.length;$('#redoBtn').disabled=!state.future.length;};
  const field=(label,key,type,def,min,max,step)=>{const l=document.createElement('label');l.textContent=label;const e=document.createElement(type==='select'?'select':'input');e.dataset.typography=key;controls[key]=e;
  if(type==='select'){for(const [v,t] of Object.entries(min)){const o=document.createElement('option');o.value=v;o.textContent=t;e.append(o);}e.value=c[key]??def;}
  else{e.type=type;if(type==='checkbox')e.checked=key==='fontWeight'?(c.fontWeight??700)>=600:!!(c[key]??def);else{e.value=c[key]??def;if(type==='number'){e.min=min;e.max=max;e.step=step;}}}
  e.onchange=()=>{if(type==='number'&&!Number.isFinite(e.valueAsNumber))return;const val=type==='number'?clamp(e.valueAsNumber,min,max):type==='checkbox'?(key==='fontWeight'?(e.checked?700:400):e.checked):e.value;if(type==='number')e.value=val;apply(key,val);};l.append(e);panel.append(l);return e;};
- const label=document.createElement('label');label.textContent='Font family (40 open-source families)';label.className='pc-font-wide';const picker=document.createElement('select');picker.dataset.typography='fontFamily';controls.fontFamily=picker;picker.add(new Option('System default (offline)',''));for(const group of [...new Set(PC_FONTS.map(f=>f.group))]){const optgroup=document.createElement('optgroup');optgroup.label=group;for(const f of PC_FONTS.filter(f=>f.group===group))optgroup.append(new Option(f.name,f.name));picker.append(optgroup);}picker.value=textFontInfo(c).name;picker.onchange=()=>apply('fontFamily',picker.value);label.append(picker);panel.append(label,sample,status);
+ const label=document.createElement('label');label.textContent='Font family (40 built-in + imported)';label.className='pc-font-wide';const picker=document.createElement('select');picker.dataset.typography='fontFamily';controls.fontFamily=picker;picker.add(new Option('System default (offline)',''));for(const group of [...new Set(PC_FONTS.map(f=>f.group))]){const optgroup=document.createElement('optgroup');optgroup.label=group;for(const f of PC_FONTS.filter(f=>f.group===group))optgroup.append(new Option(f.name,f.name));picker.append(optgroup);}if(localFonts.size){const g=document.createElement('optgroup');g.label='Imported fonts';for(const f of localFonts.values())g.append(new Option(f.label,f.name));picker.append(g);}if(textFontInfo(c).local&&!localFonts.has(c.fontFamily))picker.add(new Option('Missing imported font',c.fontFamily));picker.value=textFontInfo(c).name;picker.onchange=()=>apply('fontFamily',picker.value);label.append(picker);panel.append(label,sample,status);
  field('Bold','fontWeight','checkbox',true);field('Italic','fontItalic','checkbox',false);field('Underline','textUnderline','checkbox',false);field('Strikethrough','textStrike','checkbox',false);
  field('Alignment','textAlign','select','center',{left:'Left',center:'Center',right:'Right'});field('Reading direction','textDirection','select','auto',{auto:'Automatic',ltr:'Left to right',rtl:'Right to left'});
  field('Letter case','textCase','select','original',{original:'Original',upper:'Uppercase',lower:'Lowercase'});field('Line spacing','textLineHeight','number',c.type==='subtitle'?1.25:1.22,.7,3,.05);
@@ -619,7 +643,7 @@ function renderTypographyInspector(c){
  field('Text & box opacity','textOpacity','number',1,0,1,.05);field('Rotation (°)','textRotation','number',0,-360,360,1);
  const row=document.createElement('div');row.className='pc-font-wide pc-font-actions';const retry=document.createElement('button');retry.type='button';retry.textContent='Retry font loading';retry.onclick=()=>{const name=textFontInfo(c).name;if(!name)return;for(const k of fontStylesheets.keys())if(k.startsWith(name+'|'))fontStylesheets.delete(k);for(const k of fontLoads.keys())if(k.includes('"'+name+'"|'))fontLoads.delete(k);for(const link of document.querySelectorAll('link[data-pc-font]'))if(link.dataset.pcFont===name)link.remove();update();};const copy=document.createElement('button');copy.type='button';copy.textContent='Copy typography';copy.onclick=()=>{copiedTypography=Object.fromEntries(typographyKeys.filter(k=>c[k]!==undefined).map(k=>[k,c[k]]));copiedTypography.fontWeight=c.fontWeight??700;copiedTypography.textLineHeight=c.textLineHeight??(c.type==='subtitle'?1.25:1.22);copiedTypography.textOutline=c.textOutline??(c.type==='subtitle'?12:0);paste.disabled=false;};const paste=document.createElement('button');paste.type='button';paste.textContent='Paste typography';paste.disabled=!copiedTypography;paste.onclick=()=>{if(!copiedTypography)return;commitHistory();for(const k of typographyKeys)delete c[k];Object.assign(c,copiedTypography);renderAll();};const reset=document.createElement('button');reset.type='button';reset.textContent='Reset typography';reset.onclick=()=>{commitHistory();for(const k of typographyKeys)delete c[k];renderAll();};row.append(copy,paste,reset,retry);panel.append(row);
  const note=document.createElement('div');note.className='muted pc-font-wide';note.textContent='Font files load from Google Fonts when used. Unavailable styles are disabled. Mixed scripts may use a fallback for unsupported characters.';panel.append(note);
- panel.addEventListener('pc-text-change',update);els.inspector.append(makeSection('Typography • fonts & styling',panel,true));update();
+ panel.addEventListener('pc-text-change',update);els.inspector.append(makeSection('Typography • fonts & styling',panel,true));update();renderLocalFontTools(c);
 }
 function drawTextLayer(c,canvas,ctx){
  const sub=c.type==='subtitle',fontSize=Math.max(10,Math.round(canvas.height*(c.fontScale||(sub?.045:.06))));
@@ -630,8 +654,8 @@ function drawTextLayer(c,canvas,ctx){
  const lineH=fontSize*clamp(nval(c,'textLineHeight',sub?1.25:1.22),.7,3);
  const lines=[];for(const paragraph of textContentFor(c).split(/\r?\n/)){const dir=textDirectionFor(paragraph,c);ctx.direction=dir;for(const text of wrapCanvasText(ctx,paragraph,maxW))lines.push({text,dir});}
  const textH=Math.max(lineH,lines.length*lineH),padding=c.textPadding==null?Math.max(6,fontSize*.28):fontSize*clamp(nval(c,'textPadding',.28),0,2);
- const x=canvas.width*clamp(nval(c,'x',.5),0,1),y=canvas.height*clamp(nval(c,'y',sub?.90:.5),0,1);
- ctx.translate(x,y);ctx.rotate(nval(c,'textRotation',0)*Math.PI/180);ctx.globalAlpha=clamp(nval(c,'textOpacity',1),0,1);
+ const p=visualPropsAt(c,state.currentTime);const x=canvas.width*p.x,y=canvas.height*p.y;
+ ctx.translate(x,y);ctx.rotate(nval(c,'textRotation',0)*Math.PI/180+visualPropsAt(c,state.currentTime).rotation*Math.PI/180);axisTransform(ctx,visualPropsAt(c,state.currentTime));ctx.scale(p.scale,p.scale);ctx.globalAlpha=clamp(nval(c,'textOpacity',1)*p.opacity,0,1);
  const bgOpacity=clamp(nval(c,'bgOpacity',0),0,1);if(bgOpacity>0){ctx.fillStyle=hexToRgba(c.bgColor||'#000000',bgOpacity);const bw=maxW+padding*2,bh=textH+padding*2,r=Math.min(bw/2,bh/2,fontSize*clamp(nval(c,'textRadius',0),0,2));if(r&&ctx.roundRect){ctx.beginPath();ctx.roundRect(-bw/2,-bh/2,bw,bh,r);ctx.fill();}else ctx.fillRect(-bw/2,-bh/2,bw,bh);}
  const ax=align==='left'?-maxW/2:align==='right'?maxW/2:0;
  for(let i=0;i<lines.length;i++){const {text,dir}=lines[i],ly=-textH/2+(i+.5)*lineH;ctx.direction=dir;ctx.save();
@@ -806,7 +830,7 @@ function renderTracks(){
       const meta=document.createElement("div"); meta.className="clip-meta";
       meta.textContent=`${fmt(c.start)} • ${fmt(c.duration)}${(["video","audio"].includes(c.type) && Math.abs(clipSpeed(c)-1)>.001)?` • ${clipSpeed(c)}×`:""}`;
       div.append(title,meta);
-      if(["video","image","mask"].includes(c.type) && (c.keyframes||[]).length){
+      if((c.keyframes||[]).length){
         for(const k of c.keyframes){
           const marker=document.createElement("span"); marker.className="keyframe-marker";
           marker.style.left=`${clamp(k.time/c.duration,0,1)*100}%`; marker.title=`Keyframe ${fmt(k.time)} • ${k.easing||"linear"}`;
@@ -837,7 +861,7 @@ function renderInspector(){
   const {clip:c}=sel;
   if(sel.track.locked){els.inspectorHint.textContent="Track locked";els.inspector.textContent="Unlock the track to edit this clip.";return;}
   els.inspectorHint.textContent=c.type==="subtitle"?"Subtitle selected":c.type==="text"?"Text selected":"Clip selected";
-  const visualNow=["video","image","mask"].includes(c.type)?visualPropsAt(c,state.currentTime):null;
+  const visualNow=["video","image","mask","text","subtitle"].includes(c.type)?visualPropsAt(c,state.currentTime):null;
   const textFields = [
     ["Text","text","text"],["Start","start","number"],["Duration","duration","number"],
     ["Text size","fontScale","number"],["Width","textWidth","number"],
@@ -852,6 +876,11 @@ function renderInspector(){
     ["Scale","scale","number"],["X position","x","number"],["Y position","y","number"],
     ["Rotation","rotation","number"],["Volume","volume","number"]
   ];
+  if(visualNow){
+    fields.push(["Stretch X ×","stretchX","number"],["Stretch Y ×","stretchY","number"],["Rotate X (°)","rotationX","number"],["Rotate Y (°)","rotationY","number"]);
+    if(["text","subtitle"].includes(c.type))fields.push(["Rotate Z (°)","rotation","number"],["Scale","scale","number"],["Opacity","opacity","number"]);
+    else{const z=fields.find(f=>f[1]==="rotation");if(z)z[0]="Rotate Z (°)";}
+  }
   const basic=document.createElement("div");basic.className="pc-field-grid";els.inspector.append(makeSection("Clip properties",basic,true));
   for(const [label,key,type] of fields.filter(f=>c.type!=="audio" || !["opacity","scale","x","y","rotation"].includes(f[1]))){
     const lab=document.createElement("label"); lab.textContent=label;
@@ -861,7 +890,8 @@ function renderInspector(){
       input.step=(["start","duration","trimIn","fadeIn","fadeOut"].includes(key))?"0.1":"0.01";
       if(["opacity","bgOpacity"].includes(key)){input.min="0";input.max="1";} if(["x","y"].includes(key)){input.min="-100";input.max="100";input.step=".1";lab.textContent=label+" (% from center)";}
       if(key==="textWidth"){input.min=".08";input.max=".98";input.step=".01";}
-      if(key==="scale"){input.min=".05";input.max="5";}
+      if(["scale","stretchX","stretchY"].includes(key)){input.min=".05";input.max="10";}
+      if(["rotation","rotationX","rotationY"].includes(key)){input.min="-36000";input.max="36000";input.step="1";}
       if(key==="volume"){input.min="0";input.max="2";}
       if(key==="speed"){input.min=".25";input.max="100";input.step=".25";}
       if(key==="fontScale"){input.min=".015";input.max=".20";input.step=".005";}
@@ -910,14 +940,14 @@ function renderInspector(){
 
   if(["text","subtitle"].includes(c.type))renderTypographyInspector(c);
   renderEffectInspector(c,sel.track);
-  if(["video","image","mask"].includes(c.type)) renderKeyframeEditor(c);
+  if(visualNow) renderKeyframeEditor(c);
 }
 function renderKeyframeEditor(c){
   const box=document.createElement("div"); box.className="keyframe-editor";
   const head=document.createElement("div"); head.className="keyframe-head";
   const titleWrap=document.createElement("div");
   const title=document.createElement("strong"); title.textContent="Keyframes";
-  const hint=document.createElement("span"); hint.textContent="Position • scale • rotation • opacity • easing";
+  const hint=document.createElement("span"); hint.textContent="Position • stretch • XYZ rotation • scale • opacity • easing";
   titleWrap.append(title,hint);
   const add=document.createElement("button"); add.textContent="◇ Add/update at playhead";
   add.onclick=()=>{
@@ -1112,11 +1142,14 @@ function splitSelected(){
     }
   }
   if(c.type==="image"&&/gif/i.test(mediaById(c.mediaId)?.mime||""))right.trimIn=originalTrim+leftDur;
+  const splitPose=visualPropsAt(c,at);
   c.duration=leftDur;
-  if(Array.isArray(c.keyframes)){
+  if(Array.isArray(c.keyframes)&&c.keyframes.length){
     const originalFrames=deepClone(c.keyframes);
     c.keyframes=originalFrames.filter(k=>k.time<=leftDur+.0001).map(k=>({...k,time:clamp(k.time,0,leftDur)}));
     right.keyframes=originalFrames.filter(k=>k.time>=leftDur-.0001).map(k=>({...k,time:clamp(k.time-leftDur,0,right.duration)}));
+    if(!c.keyframes.some(k=>Math.abs(k.time-leftDur)<.0001))c.keyframes.push({...splitPose,time:leftDur,easing:'linear'});
+    if(!right.keyframes.some(k=>k.time<.0001))right.keyframes.unshift({...splitPose,time:0,easing:originalFrames.filter(k=>k.time<leftDur).at(-1)?.easing||'linear'});
   }
   track.clips.push(right); state.selectedClipId=right.id; renderAll();
 }
@@ -1208,6 +1241,8 @@ function saveSubtitle(){
 
 function onTimelinePointerDown(e,track){
   if(e.target.closest(".clip")) return;
+  state.gapTrackId=track.id;
+  state.selectedClipId=null;
   const rect=e.currentTarget.getBoundingClientRect();
   const x=e.clientX-rect.left;
   state.currentTime=clamp(x/state.pixelsPerSecond,0,projectDuration()+10);
@@ -1247,6 +1282,7 @@ function startClipResize(e,c,track){
 }
 
 function startClipDrag(e,c,track){
+  state.gapTrackId=track.id;
   e.stopPropagation();if(track.locked||state.isExporting){state.selectedClipId=c.id;renderInspector();return;}
   state.selectedClipId=c.id;
   commitHistory();
@@ -1663,7 +1699,7 @@ function startPreviewPositionDrag(e){
   const setPosition=(ev)=>{
     const x=clamp((ev.clientX-rect.left)/rect.width,0,1);
     const y=clamp((ev.clientY-rect.top)/rect.height,0,1);
-    if(["video","image","mask"].includes(c.type) && (c.keyframes||[]).length){
+    if((c.keyframes||[]).length){
       upsertKeyframe(c,state.currentTime-c.start,{x,y});
     }else{
       c.x=x; c.y=y;
@@ -1836,6 +1872,26 @@ function renderEffectInspector(c,track){
 }
 function snapTime(time,exclude,duration=0,bypass=false){time=Math.max(0,time);if(state.snap===false||bypass)return time;const tolerance=9/state.pixelsPerSecond;let best=time,dist=tolerance;const targets=[0,state.currentTime,...(state.project.markers||[])];for(const t of state.project.tracks)for(const c of t.clips)if(c.id!==exclude)targets.push(c.start,c.start+c.duration);for(const target of targets)for(const offset of [0,duration]){const v=target-offset,d=Math.abs(v-time);if(v>=0&&d<dist){best=v;dist=d;}}return dist<tolerance?best:Math.round(time*30)/30;}
 function renderMarkers(){els.tracks.querySelectorAll('.pc-marker').forEach(x=>x.remove());for(const t of state.project.markers||[]){const e=document.createElement('div');e.className='pc-marker';e.style.left=t*state.pixelsPerSecond+'px';e.title='Marker '+fmt(t);els.tracks.append(e);}}
+// Gap operations use interval unions; all-track operations never cut through another clip.
+function timelineGaps(tracks){
+ const intervals=tracks.flatMap(t=>t.clips).map(c=>[c.start,c.start+c.duration]).sort((a,b)=>a[0]-b[0]);const gaps=[];let end=0;
+ for(const [a,b] of intervals){if(a>end+.0001)gaps.push([end,a]);end=Math.max(end,b);}return gaps;
+}
+function gapScope(){const all=$('#gapScope').value==='all';const track=selectedClip()?.track||state.project.tracks.find(t=>t.id===state.gapTrackId);return all?{all,tracks:state.project.tracks}:{all,tracks:track?[track]:[]};}
+function validateGap(a,b,tracks,ignore){return !tracks.some(t=>t.clips.some(c=>c.id!==ignore&&((t.locked&&c.start>=b-.0001)||(c.start<b-.0001&&c.start+c.duration>a+.0001))));}
+function shiftGap(a,b,scope,ignore){for(const t of scope.tracks)for(const c of t.clips)if(c.id!==ignore&&c.start>=b-.0001)c.start=Math.max(0,c.start-(b-a));if(scope.all){state.project.markers=(state.project.markers||[]).map(t=>t>=b?t-(b-a):t>a?a:t);state.currentTime=state.currentTime>=b?state.currentTime-(b-a):Math.min(state.currentTime,a);}}
+function runGapTool(kind){
+ if(state.isExporting)return;const scope=gapScope();if(!scope.tracks.length){alert('Select a clip or click the target track first.');return;}if(!scope.all&&scope.tracks[0].locked){alert('Unlock the track first.');return;}
+ const sel=selectedClip();if(kind==='ripple'){
+  if(!sel||sel.track.locked||!scope.tracks.includes(sel.track)){alert('Select a clip on an unlocked target track.');return;}
+  const a=sel.clip.start,b=a+sel.clip.duration;if(!validateGap(a,b,scope.tracks,sel.clip.id)){alert('Ripple delete would overlap another clip or move a locked track. Use selected-track scope or normal Delete.');return;}
+  if(state.isPlaying)pause();commitHistory();sel.track.clips=sel.track.clips.filter(c=>c.id!==sel.clip.id);shiftGap(a,b,scope);state.selectedClipId=null;state.currentTime=a;renderAll();return;
+ }
+ let gaps=timelineGaps(scope.tracks);if(kind==='one')gaps=gaps.filter(([a,b])=>state.currentTime>=a-.0001&&state.currentTime<b-.0001);
+ gaps=gaps.filter(([a,b])=>validateGap(a,b,scope.tracks));if(!gaps.length){alert('No removable gap here. Place the playhead inside an empty gap. Locked tracks are protected.');return;}
+ if(state.isPlaying)pause();commitHistory();for(const [a,b] of gaps.reverse())shiftGap(a,b,scope);state.currentTime=Math.min(state.currentTime,projectDuration());renderAll();
+}
+function bindGapTools(){for(const [id,kind] of [['deleteGapBtn','one'],['removeGapsBtn','all'],['rippleDeleteBtn','ripple']])$('#'+id).onclick=()=>runGapTool(kind);}
 function bindUpgrade(){
  state.snap=true;const main=document.querySelector('.timeline-main');const side=document.querySelector('.timeline-side');main.addEventListener('scroll',()=>{side.scrollTop=main.scrollTop;});
  $('#snapBtn').onclick=()=>{state.snap=!state.snap;$('#snapBtn').setAttribute('aria-pressed',String(state.snap));};
@@ -1863,7 +1919,7 @@ function drawFit(el,c,canvas,ctx){
  ctx.save();
  const apply=(kind,progress,out)=>{if(!kind||kind==='none'||progress>=1)return;const q=clamp(progress,0,1),f=1-q;switch(kind){case'fade':alpha*=q;break;case'left':dx+=(out?-1:1)*cw*f;break;case'right':dx+=(out?1:-1)*cw*f;break;case'up':dy+=(out?-1:1)*ch*f;break;case'down':dy+=(out?1:-1)*ch*f;break;case'zoom':zoom*=.2+.8*q;alpha*=q;break;case'spin':angle+=f*Math.PI*(out?-1:1);zoom*=.3+.7*q;alpha*=q;break;case'blur':blur+=40*f;alpha*=q;break;case'pixel':pixel+=60*f;alpha*=q;break;case'white':flash=Math.max(flash,Math.sin(f*Math.PI/2));break;case'shrink':zoom*=1+f;alpha*=q;break;case'tilt':angle+=f*.45;dx+=cw*f*.2;alpha*=q;break;case'bounce':dy-=ch*f*Math.abs(Math.cos(q*8));alpha*=q;break;case'black':blackFlash=Math.max(blackFlash,f);break;case'squeeze':squeeze*=Math.max(.001,q);break;default:ctx.beginPath();if(kind==='diag'){ctx.moveTo(0,0);ctx.lineTo(cw*2*q,0);ctx.lineTo(0,ch*2*q);ctx.closePath();}else if(kind==='diamond'){ctx.moveTo(cw/2,-ch*q+ch/2);ctx.lineTo(cw/2+cw*q,ch/2);ctx.lineTo(cw/2,ch/2+ch*q);ctx.lineTo(cw/2-cw*q,ch/2);ctx.closePath();}else if(kind==='splitH')ctx.rect(cw*(1-q)/2,0,cw*q,ch);else if(kind==='splitV')ctx.rect(0,ch*(1-q)/2,cw,ch*q);else if(kind==='blindsH'){for(let i=0;i<8;i++)ctx.rect(0,i*ch/8,cw,ch*q/8);}else if(kind==='blindsV'){for(let i=0;i<8;i++)ctx.rect(i*cw/8,0,cw*q/8,ch);}else if(kind==='checker'){for(let i=0;i<8;i++)for(let j=0;j<6;j++){let v=clamp(q*2-(i+j)%2,0,1);ctx.rect(i*cw/8,j*ch/6,cw*v/8,ch*v/6);}}else if(kind==='iris')ctx.arc(cw/2,ch/2,Math.hypot(cw,ch)/2*q,0,Math.PI*2);else if(kind==='wipeL')ctx.rect(cw*(1-q),0,cw*q,ch);else if(kind==='wipeR')ctx.rect(0,0,cw*q,ch);else if(kind==='wipeU')ctx.rect(0,ch*(1-q),cw,ch*q);else if(kind==='wipeD')ctx.rect(0,0,cw,ch*q);else ctx.rect(0,0,cw,ch);ctx.clip();}};
  apply(c.transitionIn,local/Math.min(c.duration,nval(c,'transitionInTime',.5)),false);apply(c.transitionOut,(c.duration-local)/Math.min(c.duration,nval(c,'transitionOutTime',.5)),true);
- ctx.globalAlpha=clamp(alpha,0,1);ctx.globalCompositeOperation=BLENDS[c.blend]?c.blend:'source-over';ctx.translate(p.x*cw+dx,p.y*ch+dy);ctx.rotate(p.rotation*Math.PI/180+angle);ctx.scale((c.flipX?-1:1)*zoom*squeeze,(c.flipY?-1:1)*zoom);
+ ctx.globalAlpha=clamp(alpha,0,1);ctx.globalCompositeOperation=BLENDS[c.blend]?c.blend:'source-over';ctx.translate(p.x*cw+dx,p.y*ch+dy);ctx.rotate(p.rotation*Math.PI/180+angle);axisTransform(ctx,p);ctx.scale((c.flipX?-1:1)*zoom*squeeze,(c.flipY?-1:1)*zoom);
  const k=Math.max(cw,ch)/1920;ctx.filter=[FILTER_CSS[c.filterPreset]||'',`brightness(${nval(c,'brightness',100)}%) contrast(${nval(c,'contrast',100)}%) saturate(${nval(c,'saturation',100)}%) hue-rotate(${nval(c,'hue',0)}deg) grayscale(${nval(c,'gray',0)}%) sepia(${nval(c,'sepia',0)}%) invert(${nval(c,'invertAmount',0)}%) blur(${Math.max(0,(blur-(c.blurType&&c.blurType!=='gaussian'?nval(c,'blur',0):0))*k)}px)`].join(' ').trim();if(!c.filterPreset&&nval(c,'brightness',100)===100&&nval(c,'contrast',100)===100&&nval(c,'saturation',100)===100&&!nval(c,'hue',0)&&!nval(c,'gray',0)&&!nval(c,'sepia',0)&&!nval(c,'invertAmount',0)&&!blur)ctx.filter='none';ctx.shadowBlur=nval(c,'shadowBlur',0)*k;ctx.shadowColor=c.shadowColor||'#000000';ctx.shadowOffsetX=nval(c,'shadowX',0)*k;ctx.shadowOffsetY=nval(c,'shadowY',0)*k;
  if(nval(c,'rounding',0)>0&&ctx.roundRect){ctx.beginPath();ctx.roundRect(-w/2,-h/2,w,h,Math.min(w,h)*nval(c,'rounding',0)/100);ctx.clip();}
  if(pixel>0){const block=Math.max(1,pixel*k);pixelCanvas.width=clamp(Math.round(w/block),1,cw);pixelCanvas.height=clamp(Math.round(h/block),1,ch);pixelCanvas.getContext('2d').drawImage(source,sW*cropL,sH*cropT,sW*(1-cropL-cropR),sH*(1-cropT-cropB),0,0,pixelCanvas.width,pixelCanvas.height);source=pixelCanvas;ctx.imageSmoothingEnabled=false;ctx.drawImage(source,-w/2,-h/2,w,h);}else ctx.drawImage(source,sW*cropL,sH*cropT,sW*(1-cropL-cropR),sH*(1-cropT-cropB),-w/2,-h/2,w,h);
@@ -1951,8 +2007,8 @@ function projectSize(){if(state.project.aspect==='custom')return [evenDimension(
 function addMaskTrack(){if(state.isExporting)return;commitHistory();const track={id:uid(),type:'mask',name:'Masks '+(state.project.tracks.filter(t=>t.type==='mask').length+1),clips:[]};const c={id:uid(),type:'mask',shape:'ellipse',maskMode:'blur',maskWidth:28,maskHeight:28,maskFeather:8,maskStrength:100,blur:45,blurType:'gaussian',filterPreset:'sepia',x:.5,y:.5,scale:1,rotation:0,opacity:1,start:state.currentTime,duration:Math.min(5,Math.max(1,projectDuration()-state.currentTime))};track.clips.push(c);state.project.tracks.push(track);state.selectedClipId=c.id;renderAll();}
 function pathShape(ctx,kind,w,h){const x=w/2,y=h/2;const poly=pts=>{pts.forEach(([a,b],i)=>i?ctx.lineTo(a*x,b*y):ctx.moveTo(a*x,b*y));ctx.closePath();};const radial=(n,star=false)=>{const a=[];for(let i=0;i<n;i++){const t=i*2*Math.PI/n-Math.PI/2,r=star&&i%2?.42:1;a.push([Math.cos(t)*r,Math.sin(t)*r]);}poly(a);};ctx.beginPath();switch(kind){case'circle':ctx.arc(0,0,Math.min(x,y),0,2*Math.PI);break;case'square':{let v=Math.min(x,y);ctx.rect(-v,-v,v*2,v*2);break;}case'rect':ctx.rect(-x,-y,w,h);break;case'round':case'capsule':ctx.roundRect(-x,-y,w,h,Math.min(x,y)*(kind==='round'?.45:1));break;case'triangle':poly([[0,-1],[1,1],[-1,1]]);break;case'triangleDown':poly([[-1,-1],[1,-1],[0,1]]);break;case'diamond':poly([[0,-1],[1,0],[0,1],[-1,0]]);break;case'pentagon':radial(5);break;case'hexagon':radial(6);break;case'octagon':radial(8);break;case'star':radial(10,true);break;case'star8':radial(16,true);break;case'heart':ctx.moveTo(0,y);ctx.bezierCurveTo(-x*1.6,-y*.15,-x,-y*1.55,0,-y*.35);ctx.bezierCurveTo(x,-y*1.55,x*1.6,-y*.15,0,y);ctx.closePath();break;case'cross':poly([[-.3,-1],[.3,-1],[.3,-.3],[1,-.3],[1,.3],[.3,.3],[.3,1],[-.3,1],[-.3,.3],[-1,.3],[-1,-.3],[-.3,-.3]]);break;case'arrow':poly([[-1,-.35],[.15,-.35],[.15,-1],[1,0],[.15,1],[.15,.35],[-1,.35]]);break;case'trapezoid':poly([[-.55,-1],[.55,-1],[1,1],[-1,1]]);break;case'crescent':ctx.ellipse(0,0,x,y,0,0,2*Math.PI);ctx.ellipse(x*.5,-y*.1,x*.8,y*.83,0,0,2*Math.PI);break;case'ring':ctx.ellipse(0,0,x,y,0,0,2*Math.PI);ctx.ellipse(0,0,x*.55,y*.55,0,0,2*Math.PI);break;default:ctx.ellipse(0,0,x,y,0,0,2*Math.PI);}}
 function maskMatte(c,w,h){const m=surface('matte',w,h),mc=m.getContext('2d');mc.clearRect(0,0,w,h);const p=visualPropsAt(c,state.currentTime);mc.save();mc.filter=`blur(${nval(c,'maskFeather',8)*Math.max(w,h)/1920}px)`;
- if(c.type==='mask'){mc.translate(p.x*w,p.y*h);mc.rotate(p.rotation*Math.PI/180);pathShape(mc,c.shape||'ellipse',w*nval(c,'maskWidth',28)/100*p.scale,h*nval(c,'maskHeight',28)/100*p.scale);mc.fillStyle='#fff';mc.fill('evenodd');}
- else{const media=mediaById(c.mediaId),el=media&&imageFrame(media,createRuntime(media),c,state.currentTime);if(el){const sw=el.naturalWidth||el.width,sh=el.naturalHeight||el.height,scale=Math.min(w/sw,h/sh)*p.scale;mc.translate(p.x*w,p.y*h);mc.rotate(p.rotation*Math.PI/180);mc.scale(c.flipX?-1:1,c.flipY?-1:1);mc.drawImage(el,-sw*scale/2,-sh*scale/2,sw*scale,sh*scale);}}
+ if(c.type==='mask'){mc.translate(p.x*w,p.y*h);mc.rotate(p.rotation*Math.PI/180);axisTransform(mc,p);pathShape(mc,c.shape||'ellipse',w*nval(c,'maskWidth',28)/100*p.scale,h*nval(c,'maskHeight',28)/100*p.scale);mc.fillStyle='#fff';mc.fill('evenodd');}
+ else{const media=mediaById(c.mediaId),el=media&&imageFrame(media,createRuntime(media),c,state.currentTime);if(el){const sw=el.naturalWidth||el.width,sh=el.naturalHeight||el.height,scale=Math.min(w/sw,h/sh)*p.scale;mc.translate(p.x*w,p.y*h);mc.rotate(p.rotation*Math.PI/180);axisTransform(mc,p);mc.scale(c.flipX?-1:1,c.flipY?-1:1);mc.drawImage(el,-sw*scale/2,-sh*scale/2,sw*scale,sh*scale);}}
  mc.restore();if(c.maskInvert){const inv=surface('inverse',w,h),ic=inv.getContext('2d');ic.clearRect(0,0,w,h);ic.fillStyle='#fff';ic.fillRect(0,0,w,h);ic.globalCompositeOperation='destination-out';ic.drawImage(m,0,0);ic.globalCompositeOperation='source-over';mc.clearRect(0,0,w,h);mc.drawImage(inv,0,0);}
  const amount=clamp(p.opacity*nval(c,'maskStrength',100)/100,0,1);if(amount<1){mc.globalCompositeOperation='destination-in';mc.fillStyle=`rgba(0,0,0,${amount})`;mc.fillRect(0,0,w,h);mc.globalCompositeOperation='source-over';}return m;}
 function blurSurface(source,type,strength){const w=source.width,h=source.height,fx=surface('blur',w,h),fc=fx.getContext('2d');fc.clearRect(0,0,w,h);const r=Math.max(0,strength*Math.max(w,h)/1920);if(!r){fc.drawImage(source,0,0);return fx;}fc.save();
@@ -2029,8 +2085,10 @@ async function init(){
   bind();
   bindUpgrade();
   bindV10();
-
+  bindGapTools();
   renderAll();
+  try{await restoreLocalFonts();}catch(err){console.warn("Local font restore unavailable",err);}
+
   try{
     await restoreLatestSession();
   }catch(err){

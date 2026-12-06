@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111318" />
   <title>PocketCut — Browser Video Editor</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg">
-  <link rel="stylesheet" href="styles.css?v=10.1" />
+  <link rel="stylesheet" href="styles.css?v=10.2" />
 </head>
 <body>
   <div class="app-shell">
@@ -68,6 +68,8 @@
           <button id="splitBtn">Split</button>
           <button id="duplicateBtn">Duplicate</button>
           <button id="deleteBtn">Delete</button>
+          <select id="gapScope" aria-label="Gap removal scope" title="Choose which tracks move"><option value="track">Selected track</option><option value="all">All tracks</option></select>
+          <button id="deleteGapBtn" title="Close the empty gap at the playhead">Delete gap</button><button id="rippleDeleteBtn">Ripple delete</button><button id="removeGapsBtn">Remove all gaps</button>
           <button id="detachAudioBtn">Detach audio</button>
           <button id="reverseBtn">Reverse</button>
           <button id="addSubtitleBtn">Subtitle</button>
@@ -210,6 +212,6 @@
     </div>
   </dialog>
 
-  <script src="app.js?v=10.1"></script>
+  <script src="app.js?v=10.2"></script>
 </body>
 </html>
