@@ -198,7 +198,7 @@
         <button id="closeExportDialog" class="icon-btn">✕</button>
       </div>
       <p class="muted">Exports video, text, masks and mixed audio together. Format support depends on your browser.</p>
-      <label>File type<select id="exportFormat"><option value="webm">WebM</option><option value="mp4">MP4</option><option value="mov">MOV</option><option value="ogg">Ogg video</option></select></label><label>Export engine<select id="exportMode"><option value="accurate" selected>Frame-accurate (recommended)</option><option value="realtime">Real-time (compatibility)</option></select></label><p id="exportWarning" class="muted" role="status"></p><button id="srtBtn">Download subtitles (.srt)</button><label>Quality
+      <label>File type<select id="exportFormat"><option value="webm">WebM</option><option value="mp4">MP4</option><option value="mov">MOV</option><option value="ogg">Ogg video</option></select></label><label>Export engine<select id="exportMode"><option value="accurate" selected>Frame-accurate WebM (recommended)</option><option value="realtime">Real-time (compatibility)</option></select></label><p id="exportWarning" class="muted" role="status"></p><button id="srtBtn">Download subtitles (.srt)</button><label>Quality
         <select id="exportQuality">
           <option value="project">Project dimensions</option><option value="720" selected>720p</option>
           <option value="1080">1080p</option>
@@ -213,6 +213,6 @@
   </dialog>
 
   <dialog id="shortcutDialog"><div class="dialog-card"><div class="dialog-title"><strong>Keyboard shortcuts</strong><button id="closeShortcutBtn" class="icon-btn">✕</button></div><div class="pc-shortcuts"><span>Play / pause</span><kbd>Space</kbd><span>Split at playhead</span><kbd>S</kbd><span>Delete clips / gap</span><kbd>Delete</kbd><span>Ripple delete</span><kbd>Shift + Delete</kbd><span>Undo / redo</span><kbd>Ctrl/Cmd + Z / Shift + Z</kbd><span>Copy / paste / duplicate</span><kbd>Ctrl/Cmd + C / V / D</kbd><span>Select all</span><kbd>Ctrl/Cmd + A</kbd><span>Toggle selection</span><kbd>Ctrl/Cmd + click</kbd><span>Select range</span><kbd>Shift + click</kbd><span>Clear selection</span><kbd>Esc</kbd><span>Previous / next frame</span><kbd>← / →</kbd><span>Seek five seconds</span><kbd>Shift + ← / →</kbd><span>Start / end</span><kbd>Home / End</kbd><span>Add marker</span><kbd>M</kbd><span>Toggle snapping</span><kbd>N</kbd><span>Fit timeline</span><kbd>F</kbd></div></div></dialog>
-  <script src="app.js?v=10.4.3"></script>
+  <script src="app.js?v=10.4.1"></script>
 </body>
 </html>
