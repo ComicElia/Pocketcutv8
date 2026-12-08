@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111318" />
   <title>PocketCut — Browser Video Editor</title>
   <link rel="icon" type="image/svg+xml" href="./logo.svg">
-  <link rel="stylesheet" href="styles.css?v=10.2" />
+  <link rel="stylesheet" href="styles.css?v=10.3" />
 </head>
 <body>
   <div class="app-shell">
@@ -65,19 +65,19 @@
 
       <section class="timeline-panel panel">
         <div class="timeline-toolbar">
-          <button id="splitBtn">Split</button>
+          <button id="multiSelectBtn" aria-pressed="false" title="Toggle multiselect">Multiselect</button><button id="selectAllBtn">Select all</button><button id="splitBtn">Split</button>
           <button id="duplicateBtn">Duplicate</button>
           <button id="deleteBtn">Delete</button>
           <select id="gapScope" aria-label="Gap removal scope" title="Choose which tracks move"><option value="track">Selected track</option><option value="all">All tracks</option></select>
           <button id="deleteGapBtn" title="Close the empty gap at the playhead">Delete gap</button><button id="rippleDeleteBtn">Ripple delete</button><button id="removeGapsBtn">Remove all gaps</button>
           <button id="detachAudioBtn">Detach audio</button>
           <button id="reverseBtn">Reverse</button>
-          <button id="addSubtitleBtn">Subtitle</button>
+          <button id="addSubtitleBtn">Subtitle</button><label class="file-button pc-toolbar-file">Import SRT<input type="file" id="importSrt" accept=".srt,text/plain" hidden></label>
           <button id="addTextBtn" type="button">Text</button>
           <button id="addVideoTrackBtn">+ Video track</button>
           <button id="addAudioTrackBtn">+ Audio track</button><button id="addImageTrackBtn">+ Image track</button><button id="addMaskTrackBtn">+ Masks track</button>
           <button id="snapBtn" aria-pressed="true" title="Snap clip edges to playhead, markers and other clips">Snap</button><button id="markerBtn" title="Toggle marker at playhead">Marker</button><button id="fitTimelineBtn">Fit timeline</button><button id="undoBtn">Undo</button>
-          <button id="redoBtn">Redo</button>
+          <button id="redoBtn">Redo</button><button id="shortcutBtn">Shortcuts</button><span id="selectionStatus" aria-live="polite"></span>
         </div>
 
         <div class="timeline-shell">
@@ -85,7 +85,7 @@
             <div class="side-spacer">Tracks</div>
             <div id="trackHeaders"></div>
           </div>
-          <div class="timeline-main">
+          <div class="timeline-main" tabindex="0" aria-label="Timeline">
             <div id="ruler" class="ruler"></div>
             <div id="tracks" class="tracks"></div>
             <div id="playhead" class="playhead"><span></span></div>
@@ -159,7 +159,7 @@
         <button id="closeSettingsDialog" class="icon-btn">✕</button>
       </div>
 
-      <label>Project name
+      <label>Language<select id="languageSelect"><option value="auto">Automatic (device)</option><option value="en">English</option><option value="el">Ελληνικά</option><option value="es">Español</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="it">Italiano</option><option value="pt">Português</option><option value="ar">العربية</option><option value="tr">Türkçe</option></select></label><p class="muted" id="languageStatus"></p><label>Preview quality<select id="previewQuality"><option value="auto">Automatic</option><option value="low">Performance (low)</option><option value="medium">Balanced (540p)</option><option value="high">High (1080p)</option></select></label><label>Project name
         <input id="projectNameInput" type="text" maxlength="80" />
       </label>
 
@@ -198,20 +198,21 @@
         <button id="closeExportDialog" class="icon-btn">✕</button>
       </div>
       <p class="muted">Exports video, text, masks and mixed audio together. Format support depends on your browser.</p>
-      <label>File type<select id="exportFormat"><option value="webm">WebM</option><option value="mp4">MP4</option><option value="mov">MOV</option><option value="ogg">Ogg video</option></select></label><p id="exportWarning" class="muted" role="status"></p><button id="srtBtn">Download subtitles (.srt)</button><label class="file-button">Import subtitles (.srt)<input type="file" id="importSrt" accept=".srt,text/plain" hidden></label><label>Quality
+      <label>File type<select id="exportFormat"><option value="webm">WebM</option><option value="mp4">MP4</option><option value="mov">MOV</option><option value="ogg">Ogg video</option></select></label><p id="exportWarning" class="muted" role="status"></p><button id="srtBtn">Download subtitles (.srt)</button><label>Quality
         <select id="exportQuality">
           <option value="project">Project dimensions</option><option value="720" selected>720p</option>
           <option value="1080">1080p</option>
           <option value="480">480p</option>
         </select>
       </label>
-      <label>Frame rate (target)<select id="exportFps"><option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></label><div id="exportStatus" class="export-status"></div>
+      <label>Export audio channels<select id="exportAudioChannels"><option value="stereo">Stereo</option><option value="mono">Mono</option></select></label><label>Frame rate (target)<select id="exportFps"><option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></label><div id="exportStatus" class="export-status"></div>
       <div class="dialog-actions">
         <button id="cancelExportBtn" disabled>Cancel export</button><button id="startExportBtn" class="primary">Start export</button>
       </div>
     </div>
   </dialog>
 
-  <script src="app.js?v=10.2"></script>
+  <dialog id="shortcutDialog"><div class="dialog-card"><div class="dialog-title"><strong>Keyboard shortcuts</strong><button id="closeShortcutBtn" class="icon-btn">✕</button></div><div class="pc-shortcuts"><span>Play / pause</span><kbd>Space</kbd><span>Split at playhead</span><kbd>S</kbd><span>Delete clips / gap</span><kbd>Delete</kbd><span>Ripple delete</span><kbd>Shift + Delete</kbd><span>Undo / redo</span><kbd>Ctrl/Cmd + Z / Shift + Z</kbd><span>Copy / paste / duplicate</span><kbd>Ctrl/Cmd + C / V / D</kbd><span>Select all</span><kbd>Ctrl/Cmd + A</kbd><span>Toggle selection</span><kbd>Ctrl/Cmd + click</kbd><span>Select range</span><kbd>Shift + click</kbd><span>Clear selection</span><kbd>Esc</kbd><span>Previous / next frame</span><kbd>← / →</kbd><span>Seek five seconds</span><kbd>Shift + ← / →</kbd><span>Start / end</span><kbd>Home / End</kbd><span>Add marker</span><kbd>M</kbd><span>Toggle snapping</span><kbd>N</kbd><span>Fit timeline</span><kbd>F</kbd></div></div></dialog>
+  <script src="app.js?v=10.3"></script>
 </body>
 </html>

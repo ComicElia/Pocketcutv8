@@ -114,7 +114,7 @@ const state = {
   media: [],
   mediaRuntime: new Map(),
   clipRuntime: new Map(),
-  selectedClipId: null,
+  selectedClipId: null,selectionIds:new Set(),selectedGap:null,multiMode:false,
   currentTime: 0,
   isPlaying: false,
   pixelsPerSecond: 90,
@@ -157,7 +157,7 @@ function selectedClip(){
   return null;
 }
 function snapshotForHistory(mediaId){
-  const snap=deepClone({project:state.project,selectedClipId:state.selectedClipId,currentTime:state.currentTime});
+  const snap=deepClone({project:state.project,selectedClipId:state.selectedClipId,currentTime:state.currentTime,selectedIds:[...state.selectionIds]});
   if(mediaId){const index=state.media.findIndex(m=>m.id===mediaId);snap.mediaChange={id:mediaId,index,media:index>=0?{...state.media[index]}:null};}
   return snap;
 }
@@ -174,7 +174,7 @@ function restoreHistory(s){
     if(media){const restored={...media};if(restored.blob)restored.url=URL.createObjectURL(restored.blob);state.media.splice(Math.max(0,index),0,restored);}
   }
   state.project=s.project;
-  state.selectedClipId=s.selectedClipId;
+  state.selectionIds=new Set(s.selectedIds||[]);state.selectedGap=null;state.selectedClipId=s.selectedClipId;
   state.currentTime=s.currentTime;
   syncSettingsUI();
   renderAll();
@@ -208,7 +208,7 @@ function serializeProject(){
 function applyProjectData(data){
   if(!data?.project?.tracks) throw new Error("Invalid project file");
   commitHistory();
-  state.project=data.project;
+  state.project=data.project;state.selectionIds.clear();state.selectedGap=null;
   state.media = Array.isArray(data.media)?data.media:[];
   state.selectedClipId=null;
   state.currentTime=0;
@@ -225,6 +225,7 @@ function getAspect(){
 }
 function preferredPreviewLongSide(){
   if(state.exportRenderLongSide>0) return state.exportRenderLongSide;
+  const quality=state.previewQuality||"auto";if(quality==="low")return window.matchMedia?.("(max-width: 800px)")?.matches?420:480;if(quality==="medium")return 960;if(quality==="high")return 1920;
   const mobile=window.matchMedia?.("(max-width: 800px)")?.matches;
   const memory=Number(navigator.deviceMemory)||0;
   if(memory && memory<=2) return 420;
@@ -252,12 +253,12 @@ function createRuntime(media){
   let el=null;
   if(media.type==="video"){
     el=document.createElement("video");
-    el.src=url; el.preload="auto"; el.muted=true; el.playsInline=true;
+    el.src=url; el.preload="metadata"; el.muted=true; el.playsInline=true;
   }else if(media.type==="audio"){
     el=document.createElement("audio");
     el.src=url; el.preload="auto";
   }else if(media.type==="image"){
-    el=new Image(); el.src=url;
+    el=new Image();el.onload=()=>requestPreviewRefresh();el.src=url;
   }
   const runtime={el,url};
   state.mediaRuntime.set(media.id,runtime);
@@ -372,9 +373,9 @@ function syncPreviewPlayback(){
   const activeIds=new Set();
   for(const track of state.project.tracks){
     for(const c of track.clips){
+      if(!clipIsActive(c,state.currentTime)) continue;
       const media=mediaById(c.mediaId);
       if(!media || !["audio","video"].includes(media.type)) continue;
-      if(!clipIsActive(c,state.currentTime)) continue;
       if(!(track.type==="audio" || c.type==="audio" || c.type==="video")) continue;
 
       const runtime=createClipRuntime(c,media);
@@ -674,7 +675,7 @@ function renderPreview(){
  // Preserve legacy caption stacking; adjustment targets are selected by actual row position.
  const ordinary=items.filter(o=>!isMask(o.c)&&o.c.type!=='audio').sort((a,b)=>Number(['text','subtitle'].includes(a.c.type))-Number(['text','subtitle'].includes(b.c.type)));
  for(const {track,c} of ordinary){let source=null;const text=['text','subtitle'].includes(c.type);
-  if(!text){const m=mediaById(c.mediaId);if(!m)continue;const r=createRuntime(m);if(m.type==='video')source=stableVideoFrame(createClipRuntime(c,m),canvas);else if(m.type==='image')source=imageFrame(m,r,c,state.currentTime);if(!source)continue;}
+  if(!text){const m=mediaById(c.mediaId);if(!m)continue;if(m.type==='video')source=stableVideoFrame(createClipRuntime(c,m),canvas);else if(m.type==='image')source=imageFrame(m,createRuntime(m),c,state.currentTime);if(!source)continue;}
   const applicable=track.filterLocked||c.filterLocked?[]:masks.filter(o=>rows.indexOf(o.track)>rows.indexOf(track)||o.track===track&&track.clips.indexOf(o.c)>track.clips.indexOf(c));
   const customBlur=!text&&c.blurType&&c.blurType!=='gaussian'&&nval(c,'blur',0)>0;
   if(!applicable.length&&!customBlur){if(text)drawTextLayer(c,canvas,ctx);else drawFit(source,c,canvas,ctx);}
@@ -719,6 +720,8 @@ function removeMedia(id){
   renderAll();
 }
 function renderMediaBin(){
+  const sig=JSON.stringify([state.media.map(m=>[m.id,m.name,m.url,m.duration]),state.project.tracks.map(t=>[t.id,t.name,t.type,t.locked]),selectedClip()?.track.id]);
+  if(sig===state.mediaBinSignature)return;state.mediaBinSignature=sig;
   els.mediaBin.innerHTML="";
   if(!state.media.length){
     const p=document.createElement("div");
@@ -739,7 +742,6 @@ function renderMediaBin(){
     });
     card.addEventListener("dragend",()=>{state.dragMediaId=null;card.classList.remove("dragging-media");document.querySelectorAll(".media-drop-target").forEach(x=>x.classList.remove("media-drop-target"));});
     const thumb=document.createElement("div"); thumb.className="media-thumb";
-    const r=createRuntime(m);
     if(m.type==="image"){
       const img=document.createElement("img"); img.src=m.url; thumb.appendChild(img);
     } else if(m.type==="video"){
@@ -768,14 +770,17 @@ function renderRuler(){
   const dur=width/state.pixelsPerSecond;
   const raw=75/state.pixelsPerSecond;
   const step=[.1,.2,.5,1,2,5,10,15,30,60,120,300,600,1800,3600].find(x=>x>=raw && dur/x<1500)||3600;
+  const marker=document.createElement("div");marker.id="rulerPlayhead";els.ruler.append(marker);
   for(let t=0;t<=dur;t+=step){
     const mark=document.createElement("div"); mark.className="ruler-mark";
     mark.style.left=(t*state.pixelsPerSecond)+"px";
     mark.textContent=fmt(t);
     els.ruler.appendChild(mark);
   }
+  updatePlayhead();
 }
 function renderTracks(){
+  normalizeSelection();const main=$('.timeline-main'),sx=main.scrollLeft,sy=main.scrollTop;
   els.tracks.innerHTML=""; els.trackHeaders.innerHTML="";
   const width=timelineWidth(); els.tracks.style.width=width+"px";
   for(const track of state.project.tracks){
@@ -796,6 +801,7 @@ function renderTracks(){
     const row=document.createElement("div"); row.className="track-row"; row.dataset.trackId=track.id;
     row.style.width=width+"px";row.classList.toggle("pc-hidden",!!track.hidden);row.classList.toggle("pc-locked",!!track.locked);
     row.addEventListener("pointerdown",(e)=>onTimelinePointerDown(e,track));
+    for(const [a,b] of timelineGaps([track])){const g=document.createElement('div');g.className='pc-gap';g.style.left=a*state.pixelsPerSecond+'px';g.style.width=(b-a)*state.pixelsPerSecond+'px';g.dataset.gapStart=a;g.dataset.gapEnd=b;g.title='Select gap';g.classList.toggle('selected',state.selectedGap?.trackId===track.id&&Math.abs(state.selectedGap.a-a)<.0001&&Math.abs(state.selectedGap.b-b)<.0001);if(b-a>0&&((b-a)*state.pixelsPerSecond)>45)g.textContent='Gap';row.append(g);}
     row.addEventListener("dragover",(e)=>{
       const mediaId=state.dragMediaId;
       const media=mediaById(mediaId);
@@ -820,7 +826,7 @@ function renderTracks(){
     });
     for(const c of track.clips){
       const div=document.createElement("div");
-      div.className=`clip ${c.type||track.type}${c.reverse?" reverse":""}${c.id===state.selectedClipId?" selected":""}`;
+      div.className=`clip ${c.type||track.type}${c.reverse?" reverse":""}${state.selectionIds.has(c.id)?" selected":""}`;
       div.dataset.clipId=c.id;
       div.style.left=(c.start*state.pixelsPerSecond)+"px";
       div.style.width=Math.max(8,c.duration*state.pixelsPerSecond)+"px";
@@ -842,17 +848,18 @@ function renderTracks(){
       resizeHandle.title=c.type==="image"?"Drag to change how long this image stays on screen":"Drag to change clip duration";
       resizeHandle.addEventListener("pointerdown",(e)=>startClipResize(e,c,track));
       div.appendChild(resizeHandle);
-      div.addEventListener("pointerdown",(e)=>startClipDrag(e,c,track));
-      div.addEventListener("click",(e)=>{e.stopPropagation();state.selectedClipId=c.id;renderAll();});
+      div.addEventListener("pointerdown",(e)=>handleClipPointer(e,c,track));
       row.appendChild(div);
     }
     els.tracks.appendChild(row);
   }
-  renderMarkers(); updatePlayhead();
+  renderMarkers();main.scrollLeft=sx;main.scrollTop=sy;syncTimelineScroll();updatePlayhead();updateSelectionStatus();
 }
 function renderInspector(){
   const sel=selectedClip();
   els.inspector.innerHTML="";
+  if(state.selectedGap&&!sel){els.inspectorHint.textContent='Gap selected';const g=state.selectedGap;const info=document.createElement('p');info.textContent=fmt(g.a)+' – '+fmt(g.b)+' · '+fmt(g.b-g.a);const b=document.createElement('button');b.textContent='Delete gap';b.onclick=()=>runGapTool('one');els.inspector.append(info,b);return;}
+  if(state.selectionIds?.size>1&&sel){els.inspectorHint.textContent='Multiple clips selected';const p=document.createElement('p');p.textContent=state.selectionIds.size+' clips';els.inspector.append(p);for(const [label,fn] of [['Delete',deleteSelected],['Duplicate',duplicateSelected],['Copy',copySelection],['Clear selection',clearSelection]]){const b=document.createElement('button');b.textContent=label;b.onclick=fn;els.inspector.append(b);}return;}
   if(!sel){
     els.inspectorHint.textContent="Select a clip";
     const p=document.createElement("div"); p.className="placeholder"; p.textContent="Clip controls will appear here.";
@@ -997,6 +1004,7 @@ function defaultClipValue(k){
 }
 function renderAll(){
   if(state.isExporting)return;
+  normalizeSelection();if(state.isPlaying)state.playDuration=projectDuration();
   const live=new Set(state.project.tracks.flatMap(t=>t.clips.map(c=>c.id)));for(const [id,r] of state.clipRuntime)if(!live.has(id)){r.el.pause();r.audioFx?.dispose();state.clipRuntime.delete(id);}
   els.projectNameLabel.textContent=state.project.name;
   const sel=selectedClip();
@@ -1005,9 +1013,12 @@ function renderAll(){
   $("#undoBtn").disabled=!state.history.length; $("#redoBtn").disabled=!state.future.length;
 }
 function updatePlayhead(){
-  els.playhead.style.left=(state.currentTime*state.pixelsPerSecond)+"px";
+  const x=state.currentTime*state.pixelsPerSecond;els.playhead.style.left=x+'px';
+  const head=$('#rulerPlayhead');if(head)head.style.left=x+'px';
 }
-function updateTimeLabel(){ els.timeLabel.textContent=`${fmt(state.currentTime)} / ${fmt(projectDuration())}`; }
+function syncTimelineScroll(){const main=$('.timeline-main'),side=$('.timeline-side');const pad=Math.max(0,main.offsetHeight-main.clientHeight);side.style.paddingBottom=pad+'px';side.scrollTop=main.scrollTop;els.playhead.style.height=Math.max(main.clientHeight,els.ruler.offsetHeight+els.tracks.offsetHeight)+'px';}
+
+function updateTimeLabel(){const text=`${fmt(state.currentTime)} / ${fmt(state.playDuration??projectDuration())}`;if(els.timeLabel.textContent!==text)els.timeLabel.textContent=text; }
 
 async function readMediaMeta(file,url,type){
   if(type==="image"){
@@ -1120,13 +1131,8 @@ function deleteTrack(id){
   if(t.clips.some(c=>c.id===state.selectedClipId)) state.selectedClipId=null;
   renderAll();
 }
-function splitSelected(){
-  if(selectedClip()?.track.locked||state.isExporting)return;
-  const sel=selectedClip(); if(!sel) return;
-  const {clip:c,track}=sel;
-  const at=state.currentTime;
-  if(at<=c.start+.05 || at>=c.start+c.duration-.05) return;
-  commitHistory();
+function splitSelected(){if(state.isExporting)return;const entries=selectedEntries().filter(({clip:c})=>state.currentTime>c.start+.05&&state.currentTime<c.start+c.duration-.05);if(!entries.length||entries.some(o=>o.track.locked))return;commitHistory();const ids=entries.map(o=>splitClipAt(o.clip,o.track,state.currentTime));state.selectionIds=new Set(ids);state.selectedClipId=ids.at(-1);renderAll();}
+function splitClipAt(c,track,at){
   const originalDuration=c.duration;
   const originalTrim=Number(c.trimIn)||0;
   const speed=clipSpeed(c);
@@ -1151,22 +1157,10 @@ function splitSelected(){
     if(!c.keyframes.some(k=>Math.abs(k.time-leftDur)<.0001))c.keyframes.push({...splitPose,time:leftDur,easing:'linear'});
     if(!right.keyframes.some(k=>k.time<.0001))right.keyframes.unshift({...splitPose,time:0,easing:originalFrames.filter(k=>k.time<leftDur).at(-1)?.easing||'linear'});
   }
-  track.clips.push(right); state.selectedClipId=right.id; renderAll();
+  track.clips.push(right);return right.id;
 }
-function duplicateSelected(){
-  if(selectedClip()?.track.locked||state.isExporting)return;
-  const sel=selectedClip(); if(!sel) return;
-  commitHistory();
-  const copy=deepClone(sel.clip); copy.id=uid(); copy.start=sel.clip.start+sel.clip.duration+.05;
-  sel.track.clips.push(copy); state.selectedClipId=copy.id; renderAll();
-}
-function deleteSelected(){
-  if(selectedClip()?.track.locked||state.isExporting)return;
-  const sel=selectedClip(); if(!sel) return;
-  commitHistory();
-  sel.track.clips=sel.track.clips.filter(c=>c.id!==sel.clip.id);
-  state.selectedClipId=null; renderAll();
-}
+function duplicateSelected(){if(state.isExporting)return;const entries=selectedEntries();if(!entries.length||entries.some(o=>o.track.locked))return;commitHistory();const first=Math.min(...entries.map(o=>o.clip.start)),end=Math.max(...entries.map(o=>o.clip.start+o.clip.duration));const ids=[];for(const {clip,track} of entries){const c=deepClone(clip);c.id=uid();c.start+=end-first;track.clips.push(c);ids.push(c.id);}state.selectionIds=new Set(ids);state.selectedClipId=ids.at(-1);renderAll();}
+function deleteSelected(){if(state.isExporting)return;if(state.selectedGap&&!state.selectedClipId){runGapTool('one');return;}const entries=selectedEntries();if(!entries.length||entries.some(o=>o.track.locked))return;commitHistory();for(const t of state.project.tracks)t.clips=t.clips.filter(c=>!state.selectionIds.has(c.id));state.selectedClipId=null;state.selectionIds.clear();renderAll();}
 function detachAudio(){
   if(selectedClip()?.track.locked||state.isExporting)return;
   const sel=selectedClip(); if(!sel || sel.clip.type!=="video") return;
@@ -1179,7 +1173,7 @@ function detachAudio(){
     fadeIn:c.fadeIn||0,fadeOut:c.fadeOut||0,volume:1,speed:clipSpeed(c),reverse:!!c.reverse,detachedFrom:c.id
   });
   const detached=audioTrack.clips[audioTrack.clips.length-1];
-  for(const key of ['voiceEffect','voiceStrength','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime','muted'])if(c[key]!==undefined)detached[key]=c[key];
+  for(const key of ['voiceEffect','voiceStrength','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime','muted','channelMode','stereoWidth','outputDb','notch','presence','tremolo','tremoloRate','distortion','chorus','compRatio','compAttack','compRelease','limiter'])if(c[key]!==undefined)detached[key]=c[key];
   detached.volume=c.volume??1;
   c.volume=0;
   renderAll();
@@ -1240,12 +1234,14 @@ function saveSubtitle(){
 }
 
 function onTimelinePointerDown(e,track){
-  if(e.target.closest(".clip")) return;
+  if(e.target.closest(".clip")||state.isExporting) return;
+  if(e.button!==0)return;$('.timeline-main').focus({preventScroll:true});
   state.gapTrackId=track.id;
-  state.selectedClipId=null;
+  state.selectedClipId=null;state.selectionIds.clear();state.selectedGap=null;
   const rect=e.currentTarget.getBoundingClientRect();
   const x=e.clientX-rect.left;
   state.currentTime=clamp(x/state.pixelsPerSecond,0,projectDuration()+10);
+  const gap=timelineGaps([track]).find(([a,b])=>state.currentTime>=a&&state.currentTime<b);if(gap)state.selectedGap={trackId:track.id,a:gap[0],b:gap[1]};
   renderAll();
 }
 
@@ -1253,7 +1249,7 @@ function startClipResize(e,c,track){
   if(track.locked||state.isExporting)return;
   e.preventDefault();
   e.stopPropagation();
-  state.selectedClipId=c.id;
+  state.selectedGap=null;state.selectionIds=new Set([c.id]);state.selectedClipId=c.id;
   commitHistory();
 
   const startX=e.clientX;
@@ -1264,11 +1260,8 @@ function startClipResize(e,c,track){
     const dx=ev.clientX-startX;
     const proposed=snapTime(c.start+originalDuration+dx/state.pixelsPerSecond,c.id,0)-c.start;
     Object.assign(c,deepClone(original));setClipDuration(c,proposed);
-    renderRuler();
-    renderTracks();
-    renderInspector();
-    renderPreview();
-    updateTimeLabel();
+    const node=els.tracks.querySelector(`[data-clip-id="${CSS.escape(c.id)}"]`);if(node){node.style.width=Math.max(8,c.duration*state.pixelsPerSecond)+'px';const meta=node.querySelector('.clip-meta');if(meta)meta.textContent=`${fmt(c.start)} • ${fmt(c.duration)}`;}
+    if(state.isPlaying)state.playDuration=projectDuration();requestPreviewRefresh();updatePlayhead();updateTimeLabel();
   };
 
   const up=()=>{
@@ -1281,53 +1274,22 @@ function startClipResize(e,c,track){
   window.addEventListener("pointerup",up);window.addEventListener("pointercancel",up);
 }
 
+function handleClipPointer(e,c,track){
+ if(e.button!==0||state.isExporting)return;e.stopPropagation();$('.timeline-main').focus({preventScroll:true});state.selectedGap=null;state.gapTrackId=track.id;
+ if(e.ctrlKey||e.metaKey||e.shiftKey||state.multiMode){
+  if(e.shiftKey&&state.selectedClipId){const ordered=state.project.tracks.flatMap(t=>t.clips.slice().sort((a,b)=>a.start-b.start));const a=ordered.findIndex(x=>x.id===state.selectedClipId),b=ordered.findIndex(x=>x.id===c.id);if(a>=0&&b>=0)for(const x of ordered.slice(Math.min(a,b),Math.max(a,b)+1))state.selectionIds.add(x.id);}
+  else if(state.selectionIds.has(c.id))state.selectionIds.delete(c.id);else state.selectionIds.add(c.id);
+  state.selectedClipId=state.selectionIds.has(c.id)?c.id:[...state.selectionIds].at(-1)||null;renderAll();return;
+ }
+ if(!state.selectionIds.has(c.id)){state.selectionIds=new Set([c.id]);}state.selectedClipId=c.id;startClipDrag(e,c,track);
+}
 function startClipDrag(e,c,track){
-  state.gapTrackId=track.id;
-  e.stopPropagation();if(track.locked||state.isExporting){state.selectedClipId=c.id;renderInspector();return;}
-  state.selectedClipId=c.id;
-  commitHistory();
-  state.drag={clip:c,track,startX:e.clientX,startY:e.clientY,origStart:c.start};
-  const isCompatible=(target)=>{
-    if(!target||target.locked) return false;
-    if(c.type==="audio") return target.type==="audio";
-    if(c.type==="subtitle") return target.type==="subtitle";
-    if(c.type==="text") return target.type==="text";
-    if(c.type==="mask")return target.type==="mask";
-    if(c.type==="image")return ["image","video","overlay"].includes(target.type);
-    return target.type==="video" || target.type==="overlay";
-  };
-
-  const move=(ev)=>{
-    if(!state.drag) return;
-    const dx=ev.clientX-state.drag.startX;
-    c.start=snapTime(state.drag.origStart+dx/state.pixelsPerSecond,c.id,c.duration,ev.altKey);
-    renderRuler();
-    renderTracks();
-    renderPreview();
-    updateTimeLabel();
-
-    document.querySelectorAll(".track-row.track-drop-target").forEach(x=>x.classList.remove("track-drop-target"));
-    const row=document.elementFromPoint(ev.clientX,ev.clientY)?.closest?.(".track-row");
-    const target=row && state.project.tracks.find(t=>t.id===row.dataset.trackId);
-    if(row && isCompatible(target)) row.classList.add("track-drop-target");
-  };
-
-  const up=(ev)=>{
-    document.querySelectorAll(".track-row.track-drop-target").forEach(x=>x.classList.remove("track-drop-target"));
-    const row=document.elementFromPoint(ev.clientX,ev.clientY)?.closest?.(".track-row");
-    const target=row && state.project.tracks.find(t=>t.id===row.dataset.trackId);
-    if(target && target.id!==track.id && isCompatible(target)){
-      track.clips=track.clips.filter(x=>x.id!==c.id);
-      target.clips.push(c);
-    }
-    state.drag=null;
-    window.removeEventListener("pointermove",move);
-    window.removeEventListener("pointerup",up);window.removeEventListener("pointercancel",up);
-    renderAll();
-  };
-
-  window.addEventListener("pointermove",move);
-  window.addEventListener("pointerup",up);window.addEventListener("pointercancel",up);
+ const group=selectedEntries();if(group.some(o=>o.track.locked)){renderAll();return;}
+ const startX=e.clientX,startY=e.clientY,main=$('.timeline-main'),scrollX=main.scrollLeft,original=group.map(o=>({...o,start:o.clip.start}));let moved=false,delta=0;
+ const compatible=t=>t&&!t.locked&&(c.type==='audio'?t.type==='audio':c.type==='subtitle'?t.type==='subtitle':c.type==='text'?t.type==='text':c.type==='mask'?t.type==='mask':c.type==='image'?['image','video','overlay'].includes(t.type):['video','overlay'].includes(t.type));
+ const move=ev=>{if(!moved&&Math.hypot(ev.clientX-startX,ev.clientY-startY)<4)return;if(!moved){commitHistory();moved=true;}const dx=ev.clientX-startX+main.scrollLeft-scrollX;const anchor=original.find(o=>o.clip.id===c.id);delta=snapTime(anchor.start+dx/state.pixelsPerSecond,c.id,c.duration,ev.altKey)-anchor.start;delta=Math.max(delta,-Math.min(...original.map(o=>o.start)));for(const o of original){o.clip.start=o.start+delta;const node=els.tracks.querySelector(`[data-clip-id="${CSS.escape(o.clip.id)}"]`);if(node)node.style.left=o.clip.start*state.pixelsPerSecond+'px';}document.querySelectorAll('.track-drop-target').forEach(x=>x.classList.remove('track-drop-target'));if(group.length===1){const row=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.track-row'),target=state.project.tracks.find(t=>t.id===row?.dataset.trackId);if(compatible(target))row.classList.add('track-drop-target');}requestPreviewRefresh();};
+ const up=ev=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',up);if(moved&&ev.type!=='pointercancel'&&group.length===1){const row=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.track-row'),target=state.project.tracks.find(t=>t.id===row?.dataset.trackId);if(target!==track&&compatible(target)){track.clips=track.clips.filter(x=>x!==c);target.clips.push(c);}}if(!moved&&group.length>1){state.selectionIds=new Set([c.id]);}renderAll();};
+ window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',up);
 }
 
 function tick(ts){
@@ -1335,11 +1297,11 @@ function tick(ts){
   if(!state.lastTick) state.lastTick=ts;
   const dt=(ts-state.lastTick)/1000; state.lastTick=ts;
   state.currentTime+=dt;
-  const dur=projectDuration();
+  const dur=state.playDuration??projectDuration();
   if(state.currentTime>=dur){state.currentTime=dur;pause();return;}
 
   const mobile=window.matchMedia?.("(max-width: 800px)")?.matches;
-  const targetFps=mobile?24:30;
+  const targetFps=state.previewQuality==="low"?20:mobile?24:30;
   const interval=1000/targetFps;
   if(!state.lastPreviewFrame || ts-state.lastPreviewFrame>=interval-.75){
     state.lastPreviewFrame=ts;
@@ -1347,6 +1309,7 @@ function tick(ts){
     updatePlayhead();
     updateTimeLabel();
   }
+  updatePlayhead();
   state.raf=requestAnimationFrame(tick);
 }
 function syncPlayButtons(){
@@ -1370,6 +1333,7 @@ function play(){
   ensurePreviewAudio();
   if(projectDuration()<=0) return;
   if(state.currentTime>=projectDuration()) state.currentTime=0;
+  state.playDuration=projectDuration();
   state.isPlaying=true;
   state.lastTick=0;
   state.lastPreviewFrame=0;
@@ -1379,16 +1343,16 @@ function play(){
   state.raf=requestAnimationFrame(tick);
 }
 function pause(){
-  state.isPlaying=false;
+  state.isPlaying=false;state.playDuration=null;
   pausePreviewPlayback();
   syncPlayButtons();
   cancelAnimationFrame(state.raf);
-  renderPreview();
+  renderPreview();updatePlayhead();updateTimeLabel();
 }
 function togglePlay(){state.isPlaying?pause():play();}
 function seekBy(delta){
   state.currentTime=clamp(state.currentTime+delta,0,projectDuration());
-  renderAll();
+  renderPreview();updatePlayhead();updateTimeLabel();renderInspector();
 }
 
 async function createBackup(kind="auto"){
@@ -1522,7 +1486,7 @@ async function renderAudioMix(duration,status){
   const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
   if(!Offline) return {buffer:null,skipped:["Audio mixing is unavailable in this browser"]};
   const sampleRate=44100;
-  const offline=new Offline(2,Math.max(1,Math.ceil(duration*sampleRate)),sampleRate);
+  const offline=new Offline($('#exportAudioChannels')?.value==='mono'?1:2,Math.max(1,Math.ceil(duration*sampleRate)),sampleRate);
   const cache=new Map(), skipped=[];
   const candidates=[];
   for(const track of state.project.tracks){
@@ -1866,9 +1830,10 @@ function renderEffectInspector(c,track){
  if(isMask(c)){group('Mask controls',[...(c.type==='mask'?[S('Shape','shape','ellipse',SHAPES),S('Mask mode','maskMode','blur',{blur:'Blur mask',filter:'Filter mask'}),N('Width %','maskWidth',28,1,200,1),N('Height %','maskHeight',28,1,200,1)]:[]),N('Feather (px)','maskFeather',8,0,100,1),C('Invert mask','maskInvert'),N('Mask strength %','maskStrength',100,0,100,1),S('Filter preset','filterPreset','sepia',FILTERS),N('Brightness %','brightness',100,0,250,1),N('Contrast %','contrast',100,0,250,1),N('Saturation %','saturation',100,0,300,1),N('Hue °','hue',0,-180,180,1),N('Grayscale %','gray',0,0,100,1),N('Sepia %','sepia',0,0,100,1),N('Invert %','invertAmount',0,0,100,1),S('Blur type','blurType','gaussian',BLUR_TYPES),N('Blur strength','blur',35,0,100,1)],true);}
  if(isVisual(c)||isMask(c))renderCustomFilterTools(c);
  if(['text','subtitle'].includes(c.type))group('Adjustment masks',[C('Filter lock (this clip)','filterLocked')]);
+ if(c.type==='audio'||c.type==='video')group('Audio channels',[S('Channel mode','channelMode','stereo',{stereo:'Stereo',mono:'Mono',left:'Left only',right:'Right only',swap:'Swap channels'}),N('Stereo width %','stereoWidth',100,0,200,1)],true);
  if(c.type==='audio'||c.type==='video')group('Audio effects',[S('Voice effect','voiceEffect','none',VOICE_EFFECTS),N('Voice effect strength %','voiceStrength',100,0,100,1),C('Mute clip','muted'),N('Pitch shift (semitones, approximate)','pitch',0,-12,12,1),N('Stereo pan','pan',0,-1,1,.05),N('Bass gain (dB)','bass',0,-18,18,1),N('Mid gain (dB)','mid',0,-18,18,1),N('Treble gain (dB)','treble',0,-18,18,1),N('High-pass (Hz; 0=off)','highpass',0,0,2000,10),N('Low-pass (Hz)','lowpass',20000,200,20000,100),C('Compressor','compress'),N('Threshold (dB)','threshold',-24,-60,0,1),N('Echo mix %','echo',0,0,80,1),N('Echo delay (s)','echoTime',.25,.04,1,.01)]);
  if(c.type==='audio'||c.type==='video')group('Audio processing',[N('Output gain (dB)','outputDb',0,-24,18,1),N('Notch frequency (Hz; 0=off)','notch',0,0,12000,10),N('Presence (dB)','presence',0,-18,18,1),N('Tremolo depth %','tremolo',0,0,100,1),N('Tremolo rate (Hz)','tremoloRate',5,.1,20,.1),N('Distortion %','distortion',0,0,100,1),N('Chorus mix %','chorus',0,0,100,1),N('Compressor ratio','compRatio',4,1,20,.5),N('Compressor attack (ms)','compAttack',3,0,100,1),N('Compressor release (ms)','compRelease',250,10,1000,10),C('Limiter','limiter')]);
- const tools=document.createElement('div');tools.className='pc-field-grid';const l=document.createElement('label');l.textContent='Move to track';const select=document.createElement('select');for(const t of state.project.tracks.filter(t=>!t.locked&&(c.type==='text'?t.type==='text':c.type==='subtitle'?t.type==='subtitle':c.type==='audio'?t.type==='audio':c.type==='mask'?t.type==='mask':c.type==='image'?['video','overlay','image'].includes(t.type):['video','overlay'].includes(t.type)))){const o=document.createElement('option');o.value=t.id;o.textContent=t.name;select.append(o);}select.value=track.id;select.onchange=()=>{const t=state.project.tracks.find(t=>t.id===select.value);if(!t||t===track)return;commitHistory();track.clips=track.clips.filter(x=>x.id!==c.id);t.clips.push(c);renderAll();};l.append(select);tools.append(l);const b=document.createElement('button');b.textContent='Reset effects';b.onclick=()=>{commitHistory();for(const key of ['transitionIn','transitionOut','transitionInTime','transitionOutTime','filterPreset','brightness','contrast','saturation','hue','gray','sepia','vignette','blur','pixelate','shadowBlur','shadowColor','shadowX','shadowY','chroma','keyColor','keyTolerance','keySoftness','keySpill','blend','fit','flipX','flipY','cropL','cropR','cropT','cropB','rounding','muted','voiceEffect','voiceStrength','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime','blurType','invertAmount','filterLocked','outputDb','notch','presence','tremolo','tremoloRate','distortion','chorus','compRatio','compAttack','compRelease','limiter'])delete c[key];renderAll();};tools.append(b);els.inspector.append(makeSection('Layer assignment & reset',tools));
+ const tools=document.createElement('div');tools.className='pc-field-grid';const l=document.createElement('label');l.textContent='Move to track';const select=document.createElement('select');for(const t of state.project.tracks.filter(t=>!t.locked&&(c.type==='text'?t.type==='text':c.type==='subtitle'?t.type==='subtitle':c.type==='audio'?t.type==='audio':c.type==='mask'?t.type==='mask':c.type==='image'?['video','overlay','image'].includes(t.type):['video','overlay'].includes(t.type)))){const o=document.createElement('option');o.value=t.id;o.textContent=t.name;select.append(o);}select.value=track.id;select.onchange=()=>{const t=state.project.tracks.find(t=>t.id===select.value);if(!t||t===track)return;commitHistory();track.clips=track.clips.filter(x=>x.id!==c.id);t.clips.push(c);renderAll();};l.append(select);tools.append(l);const b=document.createElement('button');b.textContent='Reset effects';b.onclick=()=>{commitHistory();for(const key of ['transitionIn','transitionOut','transitionInTime','transitionOutTime','filterPreset','brightness','contrast','saturation','hue','gray','sepia','vignette','blur','pixelate','shadowBlur','shadowColor','shadowX','shadowY','chroma','keyColor','keyTolerance','keySoftness','keySpill','blend','fit','flipX','flipY','cropL','cropR','cropT','cropB','rounding','muted','voiceEffect','voiceStrength','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime','blurType','invertAmount','filterLocked','outputDb','notch','presence','tremolo','tremoloRate','distortion','chorus','compRatio','compAttack','compRelease','limiter','channelMode','stereoWidth'])delete c[key];renderAll();};tools.append(b);els.inspector.append(makeSection('Layer assignment & reset',tools));
 }
 function snapTime(time,exclude,duration=0,bypass=false){time=Math.max(0,time);if(state.snap===false||bypass)return time;const tolerance=9/state.pixelsPerSecond;let best=time,dist=tolerance;const targets=[0,state.currentTime,...(state.project.markers||[])];for(const t of state.project.tracks)for(const c of t.clips)if(c.id!==exclude)targets.push(c.start,c.start+c.duration);for(const target of targets)for(const offset of [0,duration]){const v=target-offset,d=Math.abs(v-time);if(v>=0&&d<dist){best=v;dist=d;}}return dist<tolerance?best:Math.round(time*30)/30;}
 function renderMarkers(){els.tracks.querySelectorAll('.pc-marker').forEach(x=>x.remove());for(const t of state.project.markers||[]){const e=document.createElement('div');e.className='pc-marker';e.style.left=t*state.pixelsPerSecond+'px';e.title='Marker '+fmt(t);els.tracks.append(e);}}
@@ -1883,22 +1848,23 @@ function shiftGap(a,b,scope,ignore){for(const t of scope.tracks)for(const c of t
 function runGapTool(kind){
  if(state.isExporting)return;const scope=gapScope();if(!scope.tracks.length){alert('Select a clip or click the target track first.');return;}if(!scope.all&&scope.tracks[0].locked){alert('Unlock the track first.');return;}
  const sel=selectedClip();if(kind==='ripple'){
+  if(state.selectionIds.size>1){alert('Ripple delete requires one clip.');return;}
   if(!sel||sel.track.locked||!scope.tracks.includes(sel.track)){alert('Select a clip on an unlocked target track.');return;}
   const a=sel.clip.start,b=a+sel.clip.duration;if(!validateGap(a,b,scope.tracks,sel.clip.id)){alert('Ripple delete would overlap another clip or move a locked track. Use selected-track scope or normal Delete.');return;}
-  if(state.isPlaying)pause();commitHistory();sel.track.clips=sel.track.clips.filter(c=>c.id!==sel.clip.id);shiftGap(a,b,scope);state.selectedClipId=null;state.currentTime=a;renderAll();return;
+  if(state.isPlaying)pause();commitHistory();sel.track.clips=sel.track.clips.filter(c=>c.id!==sel.clip.id);shiftGap(a,b,scope);state.selectedClipId=null;state.selectionIds.clear();state.selectedGap=null;state.currentTime=a;renderAll();return;
  }
- let gaps=timelineGaps(scope.tracks);if(kind==='one')gaps=gaps.filter(([a,b])=>state.currentTime>=a-.0001&&state.currentTime<b-.0001);
+ let gaps=timelineGaps(scope.tracks);if(kind==='one'){const t=state.selectedGap?(state.selectedGap.a+state.selectedGap.b)/2:state.currentTime;gaps=gaps.filter(([a,b])=>t>=a-.0001&&t<b-.0001);}
  gaps=gaps.filter(([a,b])=>validateGap(a,b,scope.tracks));if(!gaps.length){alert('No removable gap here. Place the playhead inside an empty gap. Locked tracks are protected.');return;}
- if(state.isPlaying)pause();commitHistory();for(const [a,b] of gaps.reverse())shiftGap(a,b,scope);state.currentTime=Math.min(state.currentTime,projectDuration());renderAll();
+ if(state.isPlaying)pause();commitHistory();for(const [a,b] of gaps.reverse())shiftGap(a,b,scope);state.currentTime=Math.min(state.currentTime,projectDuration());state.selectedGap=null;renderAll();
 }
 function bindGapTools(){for(const [id,kind] of [['deleteGapBtn','one'],['removeGapsBtn','all'],['rippleDeleteBtn','ripple']])$('#'+id).onclick=()=>runGapTool(kind);}
 function bindUpgrade(){
- state.snap=true;const main=document.querySelector('.timeline-main');const side=document.querySelector('.timeline-side');main.addEventListener('scroll',()=>{side.scrollTop=main.scrollTop;});
+ state.snap=true;const main=document.querySelector('.timeline-main');const side=document.querySelector('.timeline-side');main.addEventListener('scroll',syncTimelineScroll,{passive:true});side.addEventListener('wheel',e=>{if(e.deltaY){main.scrollTop+=e.deltaY;e.preventDefault();}},{passive:false});new ResizeObserver(syncTimelineScroll).observe(main);
  $('#snapBtn').onclick=()=>{state.snap=!state.snap;$('#snapBtn').setAttribute('aria-pressed',String(state.snap));};
  $('#markerBtn').onclick=()=>{commitHistory();const m=state.project.markers??=[];const i=m.findIndex(t=>Math.abs(t-state.currentTime)<.05);if(i<0)m.push(state.currentTime);else m.splice(i,1);renderTracks();};
  $('#fitTimelineBtn').onclick=()=>{const z=clamp((main.clientWidth-30)/Math.max(projectDuration()+1,1),.1,300);state.pixelsPerSecond=z;els.zoom.value=Math.round(Math.log10(z)*100);renderRuler();renderTracks();};
  els.zoom.min=-100;els.zoom.max=248;els.zoom.value=Math.round(Math.log10(state.pixelsPerSecond)*100);els.zoom.oninput=()=>{state.pixelsPerSecond=10**(Number(els.zoom.value)/100);renderRuler();renderTracks();};
- els.ruler.addEventListener('pointerdown',e=>{if(state.isExporting)return;state.currentTime=clamp((e.clientX-els.ruler.getBoundingClientRect().left)/state.pixelsPerSecond,0,projectDuration());renderAll();});
+ els.ruler.addEventListener('pointerdown',e=>{if(state.isExporting)return;$('.timeline-main').focus({preventScroll:true});const seek=ev=>{state.currentTime=clamp((ev.clientX-els.ruler.getBoundingClientRect().left)/state.pixelsPerSecond,0,projectDuration());requestPreviewRefresh();updatePlayhead();updateTimeLabel();};seek(e);const up=()=>{window.removeEventListener('pointermove',seek);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',up);renderInspector();};window.addEventListener('pointermove',seek);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',up);});
  $('#prevFrameBtn').onclick=()=>seekBy(-1/30);$('#nextFrameBtn').onclick=()=>seekBy(1/30);
  $('#cancelExportBtn').onclick=()=>{state.cancelExport=true;};
  $('#exportDialog').addEventListener('cancel',e=>{if(state.isExporting)e.preventDefault();});
@@ -1969,6 +1935,16 @@ function makeAudioEffects(ac,input,c){
  for(const [type,freq,key] of [['lowshelf',180,'bass'],['peaking',1200,'mid'],['highshelf',5000,'treble']]){const db=nval(c,key,0);if(db){const n=ac.createBiquadFilter();n.type=type;n.frequency.value=freq;n.gain.value=db;link(n);}}
  for(const [type,key,def] of [['highpass','highpass',0],['lowpass','lowpass',20000]]){const hz=nval(c,key,def);if(hz!==def){const n=ac.createBiquadFilter();n.type=type;n.frequency.value=hz;link(n);}}
  if(c.compress){const n=ac.createDynamicsCompressor();n.threshold.value=nval(c,'threshold',-24);n.ratio.value=nval(c,'compRatio',4);n.attack.value=nval(c,'compAttack',3)/1000;n.release.value=nval(c,'compRelease',250)/1000;link(n);}
+ const mode=c.channelMode||'stereo',width=clamp(nval(c,'stereoWidth',100)/100,0,2);
+ if(mode!=='stereo'||width!==1){
+   // Explicit speaker upmix gives mono inputs the same signal on both channels.
+   const stereo=own(ac.createGain());stereo.channelCount=2;stereo.channelCountMode='explicit';stereo.channelInterpretation='speakers';last.connect(stereo);
+   const split=own(ac.createChannelSplitter(2)),merge=own(ac.createChannelMerger(2));stereo.connect(split);
+   const a=(1+width)/2,b=(1-width)/2;
+   const matrix=mode==='mono'?[[.5,.5],[.5,.5]]:mode==='left'?[[1,0],[1,0]]:mode==='right'?[[0,1],[0,1]]:mode==='swap'?[[b,a],[a,b]]:[[a,b],[b,a]];
+   for(let out=0;out<2;out++)for(let src=0;src<2;src++){const v=matrix[out][src];if(v){const g=gain(v);split.connect(g,src);g.connect(merge,0,out);}}
+   last=merge;
+ }
  if(ac.createStereoPanner&&nval(c,'pan',0)){const n=ac.createStereoPanner();n.pan.value=nval(c,'pan',0);link(n);}
  if(nval(c,'echo',0)>0){const dry=ac.createGain(),delay=ac.createDelay(1.1),wet=ac.createGain();delay.delayTime.value=nval(c,'echoTime',.25);wet.gain.value=nval(c,'echo',0)/100;last.connect(dry);last.connect(delay).connect(wet).connect(dry);nodes.push(dry,delay,wet);last=dry;}
  if(nval(c,'notch',0)>0)link(filter('notch',nval(c,'notch',0),12));
@@ -1981,13 +1957,13 @@ function makeAudioEffects(ac,input,c){
  const out=ac.createGain();link(out);return {output:out,dispose:()=>{try{input.disconnect();}catch{}for(const m of mods){try{m.stop();m.disconnect();}catch{}}for(const n of nodes){try{n.disconnect();}catch{}}}};
 }
 function ensurePreviewAudio(){try{const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;state.previewAudio??=new AC();state.previewAudio.resume().catch(()=>{});}catch{}}
-function updatePreviewAudio(r,c,t,gain){const ac=state.previewAudio;try{r.audioSource??=ac.createMediaElementSource(r.el);const signature=JSON.stringify(['voiceEffect','voiceStrength','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime','outputDb','notch','presence','tremolo','tremoloRate','distortion','chorus','compRatio','compAttack','compRelease','limiter'].map(k=>c[k]));if(r.audioSignature!==signature){r.audioFx?.dispose();r.audioFx=makeAudioEffects(ac,r.audioSource,c);r.audioFx.output.connect(ac.destination);r.audioSignature=signature;}r.el.volume=1;r.el.muted=false;r.audioFx.output.gain.value=t.muted||c.muted||c.reverse?0:gain;}catch{r.el.volume=t.muted||c.muted?0:Math.min(1,gain);r.el.muted=!!c.reverse;}}
+function updatePreviewAudio(r,c,t,gain){const ac=state.previewAudio;try{r.audioSource??=ac.createMediaElementSource(r.el);const signature=JSON.stringify(['voiceEffect','voiceStrength','pitch','pan','bass','mid','treble','highpass','lowpass','compress','threshold','echo','echoTime','outputDb','notch','presence','tremolo','tremoloRate','distortion','chorus','compRatio','compAttack','compRelease','limiter','channelMode','stereoWidth'].map(k=>c[k]));if(r.audioSignature!==signature){r.audioFx?.dispose();r.audioFx=makeAudioEffects(ac,r.audioSource,c);r.audioFx.output.connect(ac.destination);r.audioSignature=signature;}r.el.volume=1;r.el.muted=false;r.audioFx.output.gain.value=t.muted||c.muted||c.reverse?0:gain;}catch{r.el.volume=t.muted||c.muted?0:Math.min(1,gain);r.el.muted=!!c.reverse;}}
 async function exportWebM(){
  if(state.isExporting)return;if(state.project.transparent&&!['webm','mov'].includes($('#exportFormat').value)&&!confirm('This project may contain transparent areas. This format will flatten transparency to the background colour. Continue?'))return;const status=$('#exportStatus'),duration=projectDuration();if(!duration){status.textContent='Nothing to export.';return;}if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){status.textContent='WebM recording is unavailable in this browser.';return;}
  const oldTime=state.currentTime,oldPlaying=state.isPlaying,oldSide=state.exportRenderLongSide;pause();state.isExporting=true;state.cancelExport=false;$('#startExportBtn').disabled=true;$('#cancelExportBtn').disabled=false;let ac,source,stream,rec;const chunks=[];
  try{status.textContent='Loading project fonts…';const failedFonts=await prepareProjectFonts();if(state.cancelExport)return;if(failedFonts.length&&!confirm('These fonts could not load: '+failedFonts.join(', ')+'. Export using system fallback fonts?')){status.textContent='Export stopped: selected fonts unavailable.';return;}state.fontFallbackNames=new Set(failedFonts);const quality=$('#exportQuality').value,q=Number(quality)||1080,aspect=getAspect(),fps=Number($('#exportFps').value)||30,out=document.createElement('canvas'),format=$('#exportFormat').value;const dims=quality==='project'?projectSize():aspect>=1?[evenDimension(q*aspect,q),q]:[q,evenDimension(q/aspect,q)];[out.width,out.height]=dims;const oc=out.getContext('2d',{alpha:true});state.exportSize=dims;state.exportRenderLongSide=Math.max(...dims);const videos=await prepareExportVideoRuntimes(status);for(const v of videos){v.el.muted=true;v.runtime=state.clipRuntime.get(v.c.id);}
  const hasAudio=state.project.tracks.some(t=>!t.muted&&t.clips.some(c=>['audio','video'].includes(c.type)&&!c.muted&&nval(c,'volume',1)>0));const mix=hasAudio?await renderAudioMix(duration,status):{buffer:null,skipped:[]};if(state.cancelExport)return;
- const vs=out.captureStream(fps);const tracks=[...vs.getVideoTracks()];if(mix.buffer){const AC=window.AudioContext||window.webkitAudioContext;ac=new AC();await ac.resume();const dest=ac.createMediaStreamDestination();source=ac.createBufferSource();source.buffer=mix.buffer;source.connect(dest);tracks.push(...dest.stream.getAudioTracks());}
+ const vs=out.captureStream(fps);const tracks=[...vs.getVideoTracks()];if(mix.buffer){const AC=window.AudioContext||window.webkitAudioContext;ac=new AC();await ac.resume();const dest=ac.createMediaStreamDestination();if($('#exportAudioChannels').value==='mono'){try{dest.channelCount=1;}catch{}}source=ac.createBufferSource();source.buffer=mix.buffer;source.connect(dest);tracks.push(...dest.stream.getAudioTracks());}
  stream=new MediaStream(tracks);const mime=formatMime(format);if(!mime)throw Error('Selected format is not supported by this browser');rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:q>=1080?10000000:q>=720?6000000:3000000,audioBitsPerSecond:192000});rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};const stopped=new Promise((resolve,reject)=>{rec.onstop=resolve;rec.onerror=e=>reject(e.error||Error('Recording failed'));});
  let active=new Set();async function draw(t){state.currentTime=t;const jobs=[],next=new Set();for(const v of videos){if(!clipIsActive(v.c,t))continue;next.add(v.c.id);const el=v.el,target=clamp(clipLocalTime(v.c,t),0,Math.max(0,v.media.duration-.01)),speed=clipSpeed(v.c);el.muted=true;const manual=v.c.reverse||speed>16;const entering=!active.has(v.c.id);if(entering||manual||Math.abs(el.currentTime-target)>.45){if(!el.seeking){jobs.push((async()=>{el.pause();await seekMediaElement(el,target,250);if(!manual){try{el.playbackRate=speed;el.play().catch(()=>{});}catch{}}})());}}else if(!manual&&el.paused){try{el.playbackRate=speed;el.play().catch(()=>{});}catch{}}}for(const v of videos)if(!next.has(v.c.id))v.el.pause();await Promise.all(jobs);active=next;await prepareGifFrames(t);renderPreview();oc.clearRect(0,0,out.width,out.height);if(format!=='webm'&&format!=='mov'){oc.fillStyle=state.project.backgroundColor||'#000000';oc.fillRect(0,0,out.width,out.height);}oc.drawImage(els.canvas,0,0,out.width,out.height);}
  await draw(0);rec.start(1000);if(source)source.start();const start=performance.now();let next=0,lastPct=-1;while(!state.cancelExport){const elapsed=(performance.now()-start)/1000;if(elapsed>=duration)break;if(elapsed>=next){await draw(Math.min(duration-.0001,elapsed));next=(Math.floor(elapsed*fps)+1)/fps;const pct=Math.floor(elapsed/duration*100);if(pct!==lastPct){status.textContent=`Rendering ${pct}% · ${fps} fps target`;lastPct=pct;}}await new Promise(r=>setTimeout(r,Math.max(1,Math.min(10,(next-(performance.now()-start)/1000)*1000))));}
@@ -2068,16 +2044,41 @@ function bind(){
   $("#exportBtn").onclick=()=>els.exportDialog.showModal();
   $("#closeExportDialog").onclick=()=>els.exportDialog.close();
   $("#startExportBtn").onclick=exportWebM;
-  window.addEventListener("keydown",(e)=>{
-    if(["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName)) return;
-    if(e.code==="Space"){e.preventDefault();togglePlay();}
-    if(e.key==="Escape" && els.previewPanel?.classList.contains("fallback-fullscreen")){els.previewPanel.classList.remove("fallback-fullscreen");document.body.classList.remove("preview-fallback-fullscreen");syncFullscreenButton();}
-    if(e.key==="Delete"||e.key==="Backspace") deleteSelected();
-    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"){e.preventDefault();e.shiftKey?redo():undo();}
-  });
+  window.addEventListener("keydown",handleShortcut);
   window.addEventListener("resize",()=>renderPreview());
   window.addEventListener("beforeunload",()=>createBackup("auto"));
 }
+
+// V10.3 selection and UI controls. Project data stays backward-compatible.
+function normalizeSelection(){const live=new Set(state.project.tracks.flatMap(t=>t.clips.map(c=>c.id)));for(const id of state.selectionIds)if(!live.has(id))state.selectionIds.delete(id);if(!state.selectedClipId||!live.has(state.selectedClipId)){state.selectedClipId=null;state.selectionIds.clear();}else if(!state.selectionIds.has(state.selectedClipId)){state.selectionIds=new Set([state.selectedClipId]);state.selectedGap=null;}if(state.selectedGap&&!state.project.tracks.some(t=>t.id===state.selectedGap.trackId))state.selectedGap=null;}
+function selectedEntries(){normalizeSelection();return state.project.tracks.flatMap(track=>track.clips.filter(clip=>state.selectionIds.has(clip.id)).map(clip=>({track,clip})));}
+function selectAll(){if(state.isExporting)return;const ids=state.project.tracks.filter(t=>!t.locked).flatMap(t=>t.clips.map(c=>c.id));state.selectionIds=new Set(ids);state.selectedClipId=ids.at(-1)||null;state.selectedGap=null;renderAll();}
+function clearSelection(){state.selectionIds.clear();state.selectedClipId=null;state.selectedGap=null;renderAll();}
+function updateSelectionStatus(){const n=state.selectionIds.size;$('#selectionStatus').textContent=state.selectedGap?'Gap selected':n?`${n} ${tr('selected')}`:'';}
+function copySelection(){const entries=selectedEntries();if(!entries.length)return;const first=Math.min(...entries.map(o=>o.clip.start));state.clipboard=entries.map(o=>({trackId:o.track.id,clip:deepClone(o.clip),offset:o.clip.start-first}));}
+function pasteSelection(){if(state.isExporting||!state.clipboard?.length)return;const entries=state.clipboard.map(o=>({...o,track:state.project.tracks.find(t=>t.id===o.trackId&&!t.locked)}));if(entries.some(o=>!o.track)){alert(tr('Original tracks are missing or locked.'));return;}commitHistory();const ids=[];for(const o of entries){const c=deepClone(o.clip);c.id=uid();c.start=state.currentTime+o.offset;o.track.clips.push(c);ids.push(c.id);}state.selectionIds=new Set(ids);state.selectedClipId=ids.at(-1);state.selectedGap=null;renderAll();}
+function handleShortcut(e){if(state.isExporting||e.defaultPrevented||e.isComposing||e.target?.closest?.('input,textarea,select,[contenteditable=true]')||document.querySelector('dialog[open]'))return;const key=/^Key[A-Z]$/.test(e.code)?e.code.slice(3).toLowerCase():e.key.toLowerCase(),mod=e.ctrlKey||e.metaKey;let fn;if(mod){fn=({z:e.shiftKey?redo:undo,y:redo,c:copySelection,v:pasteSelection,d:duplicateSelected,a:selectAll})[key];}else if(!e.altKey){fn=({s:splitSelected,delete:e.shiftKey?()=>runGapTool('ripple'):deleteSelected,backspace:deleteSelected,arrowleft:()=>seekBy(e.shiftKey?-5:-1/30),arrowright:()=>seekBy(e.shiftKey?5:1/30),home:()=>seekBy(-projectDuration()-10),end:()=>seekBy(projectDuration()+10),m:()=>$('#markerBtn').click(),n:()=>$('#snapBtn').click(),f:()=>$('#fitTimelineBtn').click(),escape:()=>{if(els.previewPanel.classList.contains('fallback-fullscreen')){els.previewPanel.classList.remove('fallback-fullscreen');document.body.classList.remove('preview-fallback-fullscreen');syncFullscreenButton();}else clearSelection();}})[key];if(e.code==='Space'&&!e.target?.closest?.('button'))fn=togglePlay;}if(fn){e.preventDefault();fn();}}
+let previewRefreshPending=false;
+function requestPreviewRefresh(){if(previewRefreshPending||state.isExporting)return;previewRefreshPending=true;requestAnimationFrame(()=>{previewRefreshPending=false;if(!state.isExporting&&!state.isPlaying){try{renderPreview();}catch(e){console.warn(e);}}});}
+
+const UI_STRINGS={"el":{"Settings":"Ρυθμίσεις","Backups":"Αντίγραφα ασφαλείας","Export":"Εξαγωγή","Light mode":"Φωτεινή λειτουργία","Dark mode":"Σκοτεινή λειτουργία","Media":"Πολυμέσα","Add media":"Προσθήκη πολυμέσων","Video, audio and images":"Βίντεο, ήχος και εικόνες","Drop files here":"Σύρετε αρχεία εδώ","Add to timeline":"Προσθήκη στη γραμμή χρόνου","Remove media":"Αφαίρεση πολυμέσων","Tracks":"Κανάλια","Inspector":"Ιδιότητες","Select a clip":"Επιλέξτε ένα κλιπ","Split":"Διαίρεση","Duplicate":"Διπλασιασμός","Delete":"Διαγραφή","Delete gap":"Διαγραφή κενού","Ripple delete":"Διαγραφή και σύμπτυξη","Remove all gaps":"Αφαίρεση όλων των κενών","Selected track":"Επιλεγμένο κανάλι","All tracks":"Όλα τα κανάλια","Detach audio":"Αποσύνδεση ήχου","Reverse":"Αντιστροφή","Subtitle":"Υπότιτλος","Text":"Κείμενο","Import SRT":"Εισαγωγή SRT","+ Video track":"+ Κανάλι βίντεο","+ Audio track":"+ Κανάλι ήχου","+ Image track":"+ Κανάλι εικόνας","+ Masks track":"+ Κανάλι μασκών","Snap":"Προσκόλληση","Marker":"Δείκτης","Fit timeline":"Προσαρμογή γραμμής χρόνου","Undo":"Αναίρεση","Redo":"Επανάληψη","Multiselect":"Πολλαπλή επιλογή","Select all":"Επιλογή όλων","Shortcuts":"Συντομεύσεις","Keyboard shortcuts":"Συντομεύσεις πληκτρολογίου","Gap":"Κενό","Gap selected":"Επιλεγμένο κενό","selected":"επιλεγμένα","Multiple clips selected":"Πολλαπλά επιλεγμένα κλιπ","Copy":"Αντιγραφή","Clear selection":"Εκκαθάριση επιλογής","Language":"Γλώσσα","Automatic (device)":"Αυτόματα (συσκευή)","Preview quality":"Ποιότητα προεπισκόπησης","Automatic":"Αυτόματα","Performance (low)":"Απόδοση (χαμηλή)","Balanced (540p)":"Ισορροπημένη (540p)","High (1080p)":"Υψηλή (1080p)","Project name":"Όνομα έργου","Project notes":"Σημειώσεις έργου","Save settings":"Αποθήκευση ρυθμίσεων","File type":"Τύπος αρχείου","Quality":"Ποιότητα","Export audio channels":"Κανάλια ήχου εξαγωγής","Audio channels":"Κανάλια ήχου","Channel mode":"Λειτουργία καναλιών","Stereo":"Στερεοφωνικό","Mono":"Μονοφωνικό","Left only":"Μόνο αριστερό","Right only":"Μόνο δεξί","Swap channels":"Εναλλαγή καναλιών","Stereo width %":"Στερεοφωνικό εύρος %","Start export":"Έναρξη εξαγωγής","Cancel export":"Ακύρωση εξαγωγής","Play":"Αναπαραγωγή","▶ Play":"▶ Αναπαραγωγή","❚❚ Pause":"❚❚ Παύση","Cancel":"Ακύρωση","Clip properties":"Ιδιότητες κλιπ","Audio effects":"Εφέ ήχου","Audio processing":"Επεξεργασία ήχου","Start":"Έναρξη","Duration":"Διάρκεια","Volume":"Ένταση","Scale":"Κλίμακα","Opacity":"Αδιαφάνεια","Keyframes":"Καρέ-κλειδιά","Filters & colour":"Φίλτρα και χρώμα","Mask controls":"Ρυθμίσεις μάσκας","Typography • fonts & styling":"Τυπογραφία • γραμματοσειρές και μορφοποίηση","Add media to start editing":"Προσθέστε πολυμέσα για επεξεργασία","Your files stay on this device.":"Τα αρχεία σας παραμένουν σε αυτήν τη συσκευή.","Imported media appears here.":"Τα εισαγόμενα πολυμέσα εμφανίζονται εδώ.","Clip controls will appear here.":"Οι ρυθμίσεις του κλιπ εμφανίζονται εδώ.","Clip selected":"Επιλεγμένο κλιπ","Text selected":"Επιλεγμένο κείμενο","Subtitle selected":"Επιλεγμένος υπότιτλος","Track locked":"Κλειδωμένο κανάλι","Unlock the track to edit this clip.":"Ξεκλειδώστε το κανάλι για να επεξεργαστείτε το κλιπ.","Add subtitle":"Προσθήκη υποτίτλου","Start (seconds)":"Έναρξη (δευτερόλεπτα)","Duration (seconds)":"Διάρκεια (δευτερόλεπτα)","Up to 5 backups total are retained.":"Διατηρούνται έως 5 αντίγραφα ασφαλείας.","Create backup now":"Δημιουργία αντιγράφου τώρα","Download project file":"Λήψη αρχείου έργου","Import project":"Εισαγωγή έργου","Autosave backup interval":"Διάστημα αυτόματης αποθήκευσης","Off":"Ανενεργό","Every 1 minute":"Κάθε 1 λεπτό","Every 5 minutes":"Κάθε 5 λεπτά","Every 10 minutes":"Κάθε 10 λεπτά","Every 15 minutes":"Κάθε 15 λεπτά","Every 30 minutes":"Κάθε 30 λεπτά","Preview aspect ratio":"Αναλογία προεπισκόπησης","Custom dimensions":"Προσαρμοσμένες διαστάσεις","Width (px)":"Πλάτος (px)","Height (px)":"Ύψος (px)","Transparent project background":"Διαφανές φόντο έργου","Background / flatten colour":"Χρώμα φόντου","Download subtitles (.srt)":"Λήψη υποτίτλων (.srt)","Project dimensions":"Διαστάσεις έργου","Frame rate (target)":"Ρυθμός καρέ (στόχος)","Guides":"Οδηγοί","Zoom":"Μεγέθυνση","⛶ Fullscreen":"⛶ Πλήρης οθόνη","Auto track":"Αυτόματο κανάλι","Text size":"Μέγεθος κειμένου","Width":"Πλάτος","X position (% from center)":"Θέση X (% από το κέντρο)","Y position (% from center)":"Θέση Y (% από το κέντρο)","Text color":"Χρώμα κειμένου","Box color":"Χρώμα πλαισίου","Box opacity":"Αδιαφάνεια πλαισίου","Speed ×":"Ταχύτητα ×","Trim in":"Περικοπή αρχής","Fade in":"Σταδιακή εμφάνιση","Fade out":"Σταδιακή εξαφάνιση","Stretch X ×":"Οριζόντια επιμήκυνση ×","Stretch Y ×":"Κατακόρυφη επιμήκυνση ×","Rotate X (°)":"Περιστροφή X (°)","Rotate Y (°)":"Περιστροφή Y (°)","Rotate Z (°)":"Περιστροφή Z (°)","Transitions • entry / exit":"Μεταβάσεις • είσοδος / έξοδος","Transition in":"Μετάβαση εισόδου","Transition out":"Μετάβαση εξόδου","Entry time (s)":"Χρόνος εισόδου (s)","Exit time (s)":"Χρόνος εξόδου (s)","Filter preset":"Προεπιλογή φίλτρου","Brightness %":"Φωτεινότητα %","Contrast %":"Αντίθεση %","Saturation %":"Κορεσμός %","Hue (°)":"Απόχρωση (°)","Grayscale %":"Αποχρώσεις του γκρι %","Sepia %":"Σέπια %","Vignette %":"Βινιέτα %","Invert %":"Αντιστροφή %","Filter lock (this clip)":"Κλείδωμα φίλτρων (αυτό το κλιπ)","Blur & pixel effects":"Θόλωση και εφέ pixel","Blur type":"Τύπος θόλωσης","Blur strength":"Ένταση θόλωσης","Green screen / chroma key":"Πράσινη οθόνη / χρωματικό κλειδί","Enable colour removal":"Ενεργοποίηση αφαίρεσης χρώματος","Key colour":"Χρώμα κλειδιού","Tolerance %":"Ανοχή %","Edge softness %":"Απαλότητα άκρων %","Layers, crop & transform":"Επίπεδα, περικοπή και μετασχηματισμός","Blend mode":"Λειτουργία ανάμειξης","Fit":"Προσαρμογή","Fill":"Γέμισμα","Stretch":"Επιμήκυνση","Flip horizontal":"Οριζόντια αναστροφή","Flip vertical":"Κατακόρυφη αναστροφή","Crop left %":"Περικοπή αριστερά %","Crop right %":"Περικοπή δεξιά %","Crop top %":"Περικοπή επάνω %","Crop bottom %":"Περικοπή κάτω %","Corner radius %":"Ακτίνα γωνίας %","Voice effect":"Φωνητικό εφέ","Voice effect strength %":"Ένταση φωνητικού εφέ %","Mute clip":"Σίγαση κλιπ","Pitch shift (semitones, approximate)":"Μετατόπιση τόνου (ημιτόνια, κατά προσέγγιση)","Stereo pan":"Στερεοφωνική θέση","Bass gain (dB)":"Ενίσχυση μπάσων (dB)","Mid gain (dB)":"Ενίσχυση μεσαίων (dB)","Treble gain (dB)":"Ενίσχυση πρίμων (dB)","Compressor":"Συμπιεστής","Echo mix %":"Ανάμειξη ηχούς %","Echo delay (s)":"Καθυστέρηση ηχούς (s)","Limiter":"Περιοριστής","Move to track":"Μετακίνηση σε κανάλι","Reset effects":"Επαναφορά εφέ","Layer assignment & reset":"Αντιστοίχιση επιπέδου και επαναφορά","Import your own font":"Εισαγωγή δικής σας γραμματοσειράς","Saved custom filters":"Αποθηκευμένα προσαρμοσμένα φίλτρα","Adjustment masks":"Μάσκες προσαρμογής","Convert to blur mask":"Μετατροπή σε μάσκα θόλωσης","Convert to filter mask":"Μετατροπή σε μάσκα φίλτρου","Restore normal image":"Επαναφορά κανονικής εικόνας","Image → adjustment mask":"Εικόνα → μάσκα προσαρμογής","Shape":"Σχήμα","Mask mode":"Λειτουργία μάσκας","Blur mask":"Μάσκα θόλωσης","Filter mask":"Μάσκα φίλτρου","Width %":"Πλάτος %","Height %":"Ύψος %","Invert mask":"Αντιστροφή μάσκας","Mask strength %":"Ένταση μάσκας %","Play / pause":"Αναπαραγωγή / παύση","Split at playhead":"Διαίρεση στη θέση αναπαραγωγής","Delete clips / gap":"Διαγραφή κλιπ / κενού","Undo / redo":"Αναίρεση / επανάληψη","Copy / paste / duplicate":"Αντιγραφή / επικόλληση / διπλασιασμός","Toggle selection":"Εναλλαγή επιλογής","Select range":"Επιλογή εύρους","Previous / next frame":"Προηγούμενο / επόμενο καρέ","Seek five seconds":"Μετακίνηση πέντε δευτερολέπτων","Start / end":"Αρχή / τέλος","Add marker":"Προσθήκη δείκτη","Toggle snapping":"Εναλλαγή προσκόλλησης","Export complete.":"Η εξαγωγή ολοκληρώθηκε.","Export cancelled.":"Η εξαγωγή ακυρώθηκε."},"es":{"Settings":"Ajustes","Backups":"Copias de seguridad","Export":"Exportar","Light mode":"Modo claro","Dark mode":"Modo oscuro","Media":"Medios","Add media":"Añadir medios","Video, audio and images":"Vídeo, audio e imágenes","Drop files here":"Suelta archivos aquí","Add to timeline":"Añadir a la línea de tiempo","Remove media":"Eliminar medio","Tracks":"Pistas","Inspector":"Inspector","Select a clip":"Selecciona un clip","Split":"Dividir","Duplicate":"Duplicar","Delete":"Eliminar","Delete gap":"Eliminar espacio","Ripple delete":"Eliminar y cerrar","Remove all gaps":"Eliminar todos los espacios","Selected track":"Pista seleccionada","All tracks":"Todas las pistas","Detach audio":"Separar audio","Reverse":"Invertir","Subtitle":"Subtítulo","Text":"Texto","Import SRT":"Importar SRT","+ Video track":"+ Pista de vídeo","+ Audio track":"+ Pista de audio","+ Image track":"+ Pista de imagen","+ Masks track":"+ Pista de máscaras","Snap":"Ajuste","Marker":"Marcador","Fit timeline":"Ajustar línea de tiempo","Undo":"Deshacer","Redo":"Rehacer","Multiselect":"Selección múltiple","Select all":"Seleccionar todo","Shortcuts":"Atajos","Keyboard shortcuts":"Atajos de teclado","Gap":"Espacio","Gap selected":"Espacio seleccionado","selected":"seleccionados","Multiple clips selected":"Varios clips seleccionados","Copy":"Copiar","Clear selection":"Borrar selección","Language":"Idioma","Automatic (device)":"Automático (dispositivo)","Preview quality":"Calidad de vista previa","Automatic":"Automático","Performance (low)":"Rendimiento (bajo)","Balanced (540p)":"Equilibrado (540p)","High (1080p)":"Alta (1080p)","Project name":"Nombre del proyecto","Project notes":"Notas del proyecto","Save settings":"Guardar ajustes","File type":"Tipo de archivo","Quality":"Calidad","Export audio channels":"Canales de audio de exportación","Audio channels":"Canales de audio","Channel mode":"Modo de canales","Stereo":"Estéreo","Mono":"Mono","Left only":"Solo izquierda","Right only":"Solo derecha","Swap channels":"Intercambiar canales","Stereo width %":"Anchura estéreo %","Start export":"Iniciar exportación","Cancel export":"Cancelar exportación","Play":"Reproducir","▶ Play":"▶ Reproducir","❚❚ Pause":"❚❚ Pausa","Cancel":"Cancelar","Clip properties":"Propiedades del clip","Audio effects":"Efectos de audio","Audio processing":"Procesamiento de audio","Start":"Inicio","Duration":"Duración","Volume":"Volumen","Scale":"Escala","Opacity":"Opacidad","Keyframes":"Fotogramas clave","Filters & colour":"Filtros y color","Mask controls":"Controles de máscara","Typography • fonts & styling":"Tipografía • fuentes y estilo"},"fr":{"Settings":"Paramètres","Backups":"Sauvegardes","Export":"Exporter","Light mode":"Mode clair","Dark mode":"Mode sombre","Media":"Médias","Add media":"Ajouter des médias","Video, audio and images":"Vidéo, audio et images","Drop files here":"Déposez des fichiers ici","Add to timeline":"Ajouter à la chronologie","Remove media":"Retirer le média","Tracks":"Pistes","Inspector":"Inspecteur","Select a clip":"Sélectionnez un clip","Split":"Scinder","Duplicate":"Dupliquer","Delete":"Supprimer","Delete gap":"Supprimer le vide","Ripple delete":"Suppression avec raccord","Remove all gaps":"Supprimer tous les vides","Selected track":"Piste sélectionnée","All tracks":"Toutes les pistes","Detach audio":"Détacher l’audio","Reverse":"Inverser","Subtitle":"Sous-titre","Text":"Texte","Import SRT":"Importer SRT","+ Video track":"+ Piste vidéo","+ Audio track":"+ Piste audio","+ Image track":"+ Piste image","+ Masks track":"+ Piste de masques","Snap":"Aimantation","Marker":"Marqueur","Fit timeline":"Ajuster la chronologie","Undo":"Annuler","Redo":"Rétablir","Multiselect":"Sélection multiple","Select all":"Tout sélectionner","Shortcuts":"Raccourcis","Keyboard shortcuts":"Raccourcis clavier","Gap":"Vide","Gap selected":"Vide sélectionné","selected":"sélectionnés","Multiple clips selected":"Plusieurs clips sélectionnés","Copy":"Copier","Clear selection":"Effacer la sélection","Language":"Langue","Automatic (device)":"Automatique (appareil)","Preview quality":"Qualité d’aperçu","Automatic":"Automatique","Performance (low)":"Performance (low)","Balanced (540p)":"Équilibré (540p)","High (1080p)":"Haute (1080p)","Project name":"Nom du projet","Project notes":"Notes du projet","Save settings":"Enregistrer les paramètres","File type":"Type de fichier","Quality":"Qualité","Export audio channels":"Canaux audio d’export","Audio channels":"Canaux audio","Channel mode":"Mode des canaux","Stereo":"Stéréo","Mono":"Mono","Left only":"Gauche seulement","Right only":"Droite seulement","Swap channels":"Permuter les canaux","Stereo width %":"Largeur stéréo %","Start export":"Lancer l’export","Cancel export":"Annuler l’export","Play":"Lire","▶ Play":"▶ Lire","❚❚ Pause":"❚❚ Pause","Cancel":"Annuler","Clip properties":"Propriétés du clip","Audio effects":"Effets audio","Audio processing":"Traitement audio","Start":"Début","Duration":"Durée","Volume":"Volume","Scale":"Échelle","Opacity":"Opacité","Keyframes":"Images clés","Filters & colour":"Filtres et couleur","Mask controls":"Réglages du masque","Typography • fonts & styling":"Typographie • polices et style"},"de":{"Settings":"Einstellungen","Backups":"Sicherungen","Export":"Exportieren","Light mode":"Heller Modus","Dark mode":"Dunkler Modus","Media":"Medien","Add media":"Medien hinzufügen","Video, audio and images":"Video, Audio und Bilder","Drop files here":"Dateien hier ablegen","Add to timeline":"Zur Zeitleiste hinzufügen","Remove media":"Medium entfernen","Tracks":"Spuren","Inspector":"Inspektor","Select a clip":"Clip auswählen","Split":"Teilen","Duplicate":"Duplizieren","Delete":"Löschen","Delete gap":"Lücke löschen","Ripple delete":"Löschen mit Lückenschluss","Remove all gaps":"Alle Lücken schließen","Selected track":"Ausgewählte Spur","All tracks":"Alle Spuren","Detach audio":"Audio trennen","Reverse":"Umkehren","Subtitle":"Untertitel","Text":"Text","Import SRT":"SRT importieren","+ Video track":"+ Videospur","+ Audio track":"+ Audiospur","+ Image track":"+ Bildspur","+ Masks track":"+ Maskenspur","Snap":"Einrasten","Marker":"Markierung","Fit timeline":"Zeitleiste einpassen","Undo":"Rückgängig","Redo":"Wiederholen","Multiselect":"Mehrfachauswahl","Select all":"Alles auswählen","Shortcuts":"Tastenkürzel","Keyboard shortcuts":"Tastenkürzel","Gap":"Lücke","Gap selected":"Lücke ausgewählt","selected":"ausgewählt","Multiple clips selected":"Mehrere Clips ausgewählt","Copy":"Kopieren","Clear selection":"Auswahl aufheben","Language":"Sprache","Automatic (device)":"Automatisch (Gerät)","Preview quality":"Vorschauqualität","Automatic":"Automatisch","Performance (low)":"Leistung (niedrig)","Balanced (540p)":"Ausgewogen (540p)","High (1080p)":"Hoch (1080p)","Project name":"Projektname","Project notes":"Projektnotizen","Save settings":"Einstellungen speichern","File type":"Dateityp","Quality":"Qualität","Export audio channels":"Export-Audiokanäle","Audio channels":"Audiokanäle","Channel mode":"Kanalmodus","Stereo":"Stereo","Mono":"Mono","Left only":"Nur links","Right only":"Nur rechts","Swap channels":"Kanäle tauschen","Stereo width %":"Stereobreite %","Start export":"Export starten","Cancel export":"Export abbrechen","Play":"Abspielen","▶ Play":"▶ Abspielen","❚❚ Pause":"❚❚ Pause","Cancel":"Abbrechen","Clip properties":"Clip-Eigenschaften","Audio effects":"Audioeffekte","Audio processing":"Audioverarbeitung","Start":"Start","Duration":"Dauer","Volume":"Lautstärke","Scale":"Skalierung","Opacity":"Deckkraft","Keyframes":"Keyframes","Filters & colour":"Filter und Farbe","Mask controls":"Maskensteuerung","Typography • fonts & styling":"Typografie • Schriften und Stil"},"it":{"Settings":"Impostazioni","Backups":"Backup","Export":"Esporta","Light mode":"Tema chiaro","Dark mode":"Tema scuro","Media":"Media","Add media":"Aggiungi media","Video, audio and images":"Video, audio e immagini","Drop files here":"Trascina file qui","Add to timeline":"Aggiungi alla timeline","Remove media":"Rimuovi media","Tracks":"Tracce","Inspector":"Ispettore","Select a clip":"Seleziona un clip","Split":"Dividi","Duplicate":"Duplica","Delete":"Elimina","Delete gap":"Elimina spazio","Ripple delete":"Elimina e chiudi","Remove all gaps":"Rimuovi tutti gli spazi","Selected track":"Traccia selezionata","All tracks":"Tutte le tracce","Detach audio":"Separa audio","Reverse":"Inverti","Subtitle":"Sottotitolo","Text":"Testo","Import SRT":"Importa SRT","+ Video track":"+ Traccia video","+ Audio track":"+ Traccia audio","+ Image track":"+ Traccia immagine","+ Masks track":"+ Traccia maschere","Snap":"Aggancio","Marker":"Marcatore","Fit timeline":"Adatta timeline","Undo":"Annulla","Redo":"Ripeti","Multiselect":"Selezione multipla","Select all":"Seleziona tutto","Shortcuts":"Scorciatoie","Keyboard shortcuts":"Scorciatoie da tastiera","Gap":"Spazio","Gap selected":"Spazio selezionato","selected":"selezionati","Multiple clips selected":"Più clip selezionate","Copy":"Copia","Clear selection":"Deseleziona","Language":"Lingua","Automatic (device)":"Automatico (dispositivo)","Preview quality":"Qualità anteprima","Automatic":"Automatico","Performance (low)":"Prestazioni (bassa)","Balanced (540p)":"Bilanciato (540p)","High (1080p)":"Alta (1080p)","Project name":"Nome progetto","Project notes":"Note progetto","Save settings":"Salva impostazioni","File type":"Tipo di file","Quality":"Qualità","Export audio channels":"Canali audio di esportazione","Audio channels":"Canali audio","Channel mode":"Modalità canali","Stereo":"Stereo","Mono":"Mono","Left only":"Solo sinistra","Right only":"Solo destra","Swap channels":"Scambia canali","Stereo width %":"Ampiezza stereo %","Start export":"Avvia esportazione","Cancel export":"Annulla esportazione","Play":"Riproduci","▶ Play":"▶ Riproduci","❚❚ Pause":"❚❚ Pausa","Cancel":"Annulla","Clip properties":"Proprietà clip","Audio effects":"Effetti audio","Audio processing":"Elaborazione audio","Start":"Inizio","Duration":"Durata","Volume":"Volume","Scale":"Scala","Opacity":"Opacità","Keyframes":"Fotogrammi chiave","Filters & colour":"Filtri e colore","Mask controls":"Controlli maschera","Typography • fonts & styling":"Tipografia • caratteri e stile"},"pt":{"Settings":"Configurações","Backups":"Cópias de segurança","Export":"Exportar","Light mode":"Modo claro","Dark mode":"Modo escuro","Media":"Mídia","Add media":"Adicionar mídia","Video, audio and images":"Vídeo, áudio e imagens","Drop files here":"Solte arquivos aqui","Add to timeline":"Adicionar à linha do tempo","Remove media":"Remover mídia","Tracks":"Faixas","Inspector":"Inspetor","Select a clip":"Selecione um clipe","Split":"Dividir","Duplicate":"Duplicar","Delete":"Excluir","Delete gap":"Excluir lacuna","Ripple delete":"Excluir e fechar","Remove all gaps":"Remover todas as lacunas","Selected track":"Faixa selecionada","All tracks":"Todas as faixas","Detach audio":"Separar áudio","Reverse":"Inverter","Subtitle":"Legenda","Text":"Texto","Import SRT":"Importar SRT","+ Video track":"+ Faixa de vídeo","+ Audio track":"+ Faixa de áudio","+ Image track":"+ Faixa de imagem","+ Masks track":"+ Faixa de máscaras","Snap":"Encaixe","Marker":"Marcador","Fit timeline":"Ajustar linha do tempo","Undo":"Desfazer","Redo":"Refazer","Multiselect":"Seleção múltipla","Select all":"Selecionar tudo","Shortcuts":"Atalhos","Keyboard shortcuts":"Atalhos de teclado","Gap":"Lacuna","Gap selected":"Lacuna selecionada","selected":"selecionados","Multiple clips selected":"Vários clipes selecionados","Copy":"Copiar","Clear selection":"Limpar seleção","Language":"Idioma","Automatic (device)":"Automático (dispositivo)","Preview quality":"Qualidade da prévia","Automatic":"Automático","Performance (low)":"Desempenho (baixo)","Balanced (540p)":"Equilibrado (540p)","High (1080p)":"Alta (1080p)","Project name":"Nome do projeto","Project notes":"Notas do projeto","Save settings":"Salvar configurações","File type":"Tipo de arquivo","Quality":"Qualidade","Export audio channels":"Canais de áudio de exportação","Audio channels":"Canais de áudio","Channel mode":"Modo de canais","Stereo":"Estéreo","Mono":"Mono","Left only":"Só esquerdo","Right only":"Só direito","Swap channels":"Trocar canais","Stereo width %":"Largura estéreo %","Start export":"Iniciar exportação","Cancel export":"Cancelar exportação","Play":"Reproduzir","▶ Play":"▶ Reproduzir","❚❚ Pause":"❚❚ Pausar","Cancel":"Cancelar","Clip properties":"Propriedades do clipe","Audio effects":"Efeitos de áudio","Audio processing":"Processamento de áudio","Start":"Início","Duration":"Duração","Volume":"Volume","Scale":"Escala","Opacity":"Opacidade","Keyframes":"Quadros-chave","Filters & colour":"Filtros e cor","Mask controls":"Controles de máscara","Typography • fonts & styling":"Tipografia • fontes e estilo"},"ar":{"Settings":"الإعدادات","Backups":"النسخ الاحتياطية","Export":"تصدير","Light mode":"الوضع الفاتح","Dark mode":"الوضع الداكن","Media":"الوسائط","Add media":"إضافة وسائط","Video, audio and images":"فيديو وصوت وصور","Drop files here":"أفلت الملفات هنا","Add to timeline":"إضافة إلى الخط الزمني","Remove media":"إزالة الوسائط","Tracks":"المسارات","Inspector":"الخصائص","Select a clip":"حدد مقطعًا","Split":"تقسيم","Duplicate":"تكرار","Delete":"حذف","Delete gap":"حذف الفراغ","Ripple delete":"حذف وإغلاق الفراغ","Remove all gaps":"إزالة جميع الفراغات","Selected track":"المسار المحدد","All tracks":"كل المسارات","Detach audio":"فصل الصوت","Reverse":"عكس","Subtitle":"ترجمة","Text":"نص","Import SRT":"استيراد SRT","+ Video track":"+ مسار فيديو","+ Audio track":"+ مسار صوتي","+ Image track":"+ مسار صور","+ Masks track":"+ مسار أقنعة","Snap":"محاذاة","Marker":"علامة","Fit timeline":"ملاءمة الخط الزمني","Undo":"تراجع","Redo":"إعادة","Multiselect":"تحديد متعدد","Select all":"تحديد الكل","Shortcuts":"الاختصارات","Keyboard shortcuts":"اختصارات لوحة المفاتيح","Gap":"فراغ","Gap selected":"تم تحديد الفراغ","selected":"محدد","Multiple clips selected":"تم تحديد عدة مقاطع","Copy":"نسخ","Clear selection":"إلغاء التحديد","Language":"اللغة","Automatic (device)":"تلقائي (الجهاز)","Preview quality":"جودة المعاينة","Automatic":"تلقائي","Performance (low)":"الأداء (منخفض)","Balanced (540p)":"متوازن (540p)","High (1080p)":"عالية (1080p)","Project name":"اسم المشروع","Project notes":"ملاحظات المشروع","Save settings":"حفظ الإعدادات","File type":"نوع الملف","Quality":"الجودة","Export audio channels":"قنوات صوت التصدير","Audio channels":"قنوات الصوت","Channel mode":"وضع القنوات","Stereo":"ستيريو","Mono":"أحادي","Left only":"اليسار فقط","Right only":"اليمين فقط","Swap channels":"تبديل القنوات","Stereo width %":"عرض الستيريو %","Start export":"بدء التصدير","Cancel export":"إلغاء التصدير","Play":"تشغيل","▶ Play":"▶ تشغيل","❚❚ Pause":"❚❚ إيقاف مؤقت","Cancel":"إلغاء","Clip properties":"خصائص المقطع","Audio effects":"مؤثرات صوتية","Audio processing":"معالجة الصوت","Start":"البداية","Duration":"المدة","Volume":"مستوى الصوت","Scale":"المقياس","Opacity":"العتامة","Keyframes":"الإطارات المفتاحية","Filters & colour":"الفلاتر والألوان","Mask controls":"عناصر تحكم القناع","Typography • fonts & styling":"الخطوط والتنسيق"},"tr":{"Settings":"Ayarlar","Backups":"Yedekler","Export":"Dışa aktar","Light mode":"Açık mod","Dark mode":"Koyu mod","Media":"Medya","Add media":"Medya ekle","Video, audio and images":"Video, ses ve görseller","Drop files here":"Dosyaları buraya bırakın","Add to timeline":"Zaman çizelgesine ekle","Remove media":"Medyayı kaldır","Tracks":"Parçalar","Inspector":"Özellikler","Select a clip":"Bir klip seçin","Split":"Böl","Duplicate":"Çoğalt","Delete":"Sil","Delete gap":"Boşluğu sil","Ripple delete":"Sil ve boşluğu kapat","Remove all gaps":"Tüm boşlukları kaldır","Selected track":"Seçili parça","All tracks":"Tüm parçalar","Detach audio":"Sesi ayır","Reverse":"Ters çevir","Subtitle":"Altyazı","Text":"Metin","Import SRT":"SRT içe aktar","+ Video track":"+ Video parçası","+ Audio track":"+ Ses parçası","+ Image track":"+ Görsel parçası","+ Masks track":"+ Maske parçası","Snap":"Hizala","Marker":"İşaretçi","Fit timeline":"Zaman çizelgesini sığdır","Undo":"Geri al","Redo":"Yinele","Multiselect":"Çoklu seçim","Select all":"Tümünü seç","Shortcuts":"Kısayollar","Keyboard shortcuts":"Klavye kısayolları","Gap":"Boşluk","Gap selected":"Boşluk seçildi","selected":"seçili","Multiple clips selected":"Birden fazla klip seçildi","Copy":"Kopyala","Clear selection":"Seçimi temizle","Language":"Dil","Automatic (device)":"Otomatik (cihaz)","Preview quality":"Önizleme kalitesi","Automatic":"Otomatik","Performance (low)":"Performans (düşük)","Balanced (540p)":"Dengeli (540p)","High (1080p)":"Yüksek (1080p)","Project name":"Proje adı","Project notes":"Proje notları","Save settings":"Ayarları kaydet","File type":"Dosya türü","Quality":"Kalite","Export audio channels":"Dışa aktarma ses kanalları","Audio channels":"Ses kanalları","Channel mode":"Kanal modu","Stereo":"Stereo","Mono":"Mono","Left only":"Yalnız sol","Right only":"Yalnız sağ","Swap channels":"Kanalları değiştir","Stereo width %":"Stereo genişliği %","Start export":"Dışa aktarmayı başlat","Cancel export":"Dışa aktarmayı iptal et","Play":"Oynat","▶ Play":"▶ Oynat","❚❚ Pause":"❚❚ Duraklat","Cancel":"İptal","Clip properties":"Klip özellikleri","Audio effects":"Ses efektleri","Audio processing":"Ses işleme","Start":"Başlangıç","Duration":"Süre","Volume":"Ses seviyesi","Scale":"Ölçek","Opacity":"Opaklık","Keyframes":"Anahtar kareler","Filters & colour":"Filtreler ve renk","Mask controls":"Maske kontrolleri","Typography • fonts & styling":"Tipografi • yazı tipleri ve stil"}};
+
+let uiLanguage='en';const originalUI=new WeakMap();
+function tr(text){return UI_STRINGS[uiLanguage]?.[text]||text;}
+function translateNode(node){if(node.nodeType!==3)return;const parent=node.parentElement;if(!parent||parent.closest('script,style,textarea,input,.clip-title,.media-name,.track-header span,#projectNameLabel,#timeLabel,kbd,.pc-font-sample,.pc-media-target option:not([value=""])'))return;const raw=originalUI.get(node)??node.nodeValue;if(!raw?.trim())return;const k=raw.trim();const value=tr(k);const result=raw.replace(k,value);if(result!==node.nodeValue){originalUI.set(node,raw);node.nodeValue=result;}}
+function translateTree(root){if(!root)return;if(root.nodeType===3){translateNode(root);return;}if(root.nodeType!==1&&root.nodeType!==9)return;const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);while(walker.nextNode())translateNode(walker.currentNode);}
+function initLanguage(){const select=$('#languageSelect');const supported=['en',...Object.keys(UI_STRINGS)];let pref=safeLocalGet('pc-language')||'auto';if(pref!=='auto'&&!supported.includes(pref))pref='auto';select.value=pref;
+ const apply=()=>{const chosen=select.value;const device=(navigator.languages||[navigator.language]).map(s=>s.split('-')[0].toLowerCase()).find(l=>supported.includes(l));uiLanguage=chosen==='auto'?(device||'en'):chosen;document.documentElement.lang=uiLanguage;document.documentElement.dataset.uiLang=uiLanguage;safeLocalSet('pc-language',chosen);$('#languageStatus').textContent=uiLanguage==='en'?'English · unsupported languages use English.':uiLanguage==='el'?'Ελληνικά · ορισμένες προηγμένες ρυθμίσεις παραμένουν στα Αγγλικά.':'Interface translation · advanced controls may remain in English.';if(safeLocalGet('pc-language')!==chosen)$('#languageStatus').textContent+=' · '+(uiLanguage==='el'?'Η αποθήκευση ρυθμίσεων δεν είναι διαθέσιμη.':'Storage unavailable; preference cannot persist.');translateTree(document.body);updateSelectionStatus();};
+ select.onchange=apply;apply();const observer=new MutationObserver(records=>{for(const r of records){if(r.target.parentElement?.closest?.('#timeLabel,.clip-title,.media-name,#projectNameLabel'))continue;for(const node of r.addedNodes)translateTree(node);}});observer.observe(document.body,{childList:true,subtree:true});
+}
+
+function bindV103(){
+ $('#multiSelectBtn').onclick=()=>{state.multiMode=!state.multiMode;$('#multiSelectBtn').setAttribute('aria-pressed',String(state.multiMode));};$('#selectAllBtn').onclick=selectAll;$('#shortcutBtn').onclick=()=>$('#shortcutDialog').showModal();$('#closeShortcutBtn').onclick=()=>$('#shortcutDialog').close();
+ const quality=$('#previewQuality');quality.value=safeLocalGet('pc-preview-quality')||'auto';state.previewQuality=quality.value;quality.onchange=()=>{state.previewQuality=quality.value;safeLocalSet('pc-preview-quality',quality.value);renderPreview();};
+ const channels=$('#exportAudioChannels');channels.value=safeLocalGet('pc-export-channels')==='mono'?'mono':'stereo';channels.onchange=()=>safeLocalSet('pc-export-channels',channels.value);
+ initLanguage();document.fonts?.addEventListener?.('loadingdone',requestPreviewRefresh);
+}
+
 async function init(){
   installDurationStyles();
   installMediaDragStyles();
@@ -2085,7 +2086,7 @@ async function init(){
   bind();
   bindUpgrade();
   bindV10();
-  bindGapTools();
+  bindGapTools();bindV103();
   renderAll();
   try{await restoreLocalFonts();}catch(err){console.warn("Local font restore unavailable",err);}
 
@@ -2099,11 +2100,7 @@ async function init(){
   scheduleAutosave();
   renderAll();
 
-  setInterval(()=>{
-    if(!state.isPlaying && !state.isExporting){
-      try{renderPreview();}catch(err){console.warn("Preview refresh failed",err);}
-    }
-  },250);
+  setInterval(()=>{if(!state.isPlaying&&!state.isExporting&&state.project.tracks.some(t=>!t.hidden&&t.clips.some(c=>clipIsActive(c,state.currentTime)&&c.type==='image'&&/gif/i.test(mediaById(c.mediaId)?.mime||''))))requestPreviewRefresh();},500);
 }
 init().catch(err=>{
   console.error("PocketCut startup error",err);
